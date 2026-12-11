@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CLI 網頁翻譯圖示">
+  <defs>
+    <!-- macOS Catppuccin Dark base gradient (#1E1E2E core) -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#252538"/>
+      <stop offset="50%" stop-color="#1E1E2E"/>
+      <stop offset="100%" stop-color="#151521"/>
+    </linearGradient>
+    <!-- Subtle Accent (#FF007F) glow in bottom-left behind CLI chevron -->
+    <radialGradient id="accentGlow" cx="28%" cy="68%" r="58%">
+      <stop offset="0%" stop-color="#FF007F" stop-opacity="0.28"/>
+      <stop offset="65%" stop-color="#FF007F" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FF007F" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Crisp Accent stroke/fill gradient -->
+    <linearGradient id="pinkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF2A95"/>
+      <stop offset="100%" stop-color="#FF007F"/>
+    </linearGradient>
+    <!-- Top glass sheen -->
+    <linearGradient id="topSheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#CDD6F4" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#CDD6F4" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS squircle base -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bgGrad)"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#accentGlow)"/>
+  <path d="M32 5 H96 A27 27 0 0 1 123 32 V52 Q64 64 5 52 V32 A27 27 0 0 1 32 5 Z" fill="url(#topSheen)"/>
+  <!-- Hairline border -->
+  <rect x="5" y="5" width="118" height="118" rx="27" fill="none" stroke="#3B3B54" stroke-width="2"/>
+
+  <!-- Left motif: Bold CLI prompt chevron ">" in Accent #FF007F -->
+  <path d="M24 41 L46 64 L24 87"
+        fill="none"
+        stroke="url(#pinkGrad)"
+        stroke-width="11"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Right motif: Crisp geometric "文" glyph in Catppuccin Foreground #CDD6F4 -->
+  <!-- Top dot -->
+  <path d="M82 32 V42"
+        fill="none"
+        stroke="#CDD6F4"
+        stroke-width="9"
+        stroke-linecap="round"/>
+  <!-- Horizontal bar -->
+  <path d="M56 46 H106"
+        fill="none"
+        stroke="#CDD6F4"
+        stroke-width="9"
+        stroke-linecap="round"/>
+  <!-- Right-to-left sweeping stroke -->
+  <path d="M96 47 C94 69 78 86 58 95"
+        fill="none"
+        stroke="#CDD6F4"
+        stroke-width="9"
+        stroke-linecap="round"/>
+  <!-- Left-to-right sweeping stroke -->
+  <path d="M66 54 C74 71 88 85 106 95"
+        fill="none"
+        stroke="#CDD6F4"
+        stroke-width="9"
+        stroke-linecap="round"/>
+
+  <!-- Bottom-left CLI cursor bar "_" in Accent #FF007F -->
+  <rect x="24" y="96" width="24" height="7" rx="3.5" fill="url(#pinkGrad)"/>
+</svg>

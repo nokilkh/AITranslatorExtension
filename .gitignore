@@ -1,0 +1,36 @@
+# OS files
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+venv/
+.venv/
+
+# Environment & logs
+.env
+.env.*
+logs/
+*.log
+
+# Editor directories
+.idea/
+.vscode/
+*.swp
+*~
+
+# Temporary & packaging artifacts
+tmp/
+temp/
+*.tmp
+*.crx
+*.pem
+bridge/.empty-workspace/
+
+# Local AI collaboration & internal dev docs
+AGENTS.md
+PROGRESS.md
+REQUIREMENTS.md

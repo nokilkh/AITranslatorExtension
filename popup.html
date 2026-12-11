@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI 網頁翻譯</title>
+  <style>
+    /* ------------------------------------------------------------------
+       Design Tokens: macOS native tool aesthetic + Catppuccin Dark palette
+       Core palette strictly fixed:
+         Background: #1E1E2E
+         Foreground: #CDD6F4
+         Accent:     #FF007F
+       ------------------------------------------------------------------ */
+    :root {
+      color-scheme: dark;
+
+      /* Typography */
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang HK",
+        "PingFang TC", system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      --text-2xs: 10.5px;
+      --text-xs: 11.5px;
+      --text-sm: 12.5px;
+      --text-md: 13px;
+      --text-lg: 15px;
+      --leading-tight: 1.25;
+      --leading-normal: 1.45;
+
+      /* Spacing scale (4px rhythm) */
+      --space-1: 4px;
+      --space-2: 6px;
+      --space-3: 8px;
+      --space-4: 12px;
+      --space-5: 16px;
+      --space-6: 20px;
+
+      /* Layout */
+      --popup-width: 350px;
+      --control-height: 38px;
+      --compact-height: 34px;
+      --action-height: 44px;
+
+      /* Core Catppuccin Dark + Accent Palette */
+      --bg-page: #1E1E2E;
+      --bg-track: #151521;
+      --bg-input: #181825;
+      --bg-surface: #232336;
+      --bg-card: #252538;
+      --bg-control: #26263A;
+      --bg-control-hover: #2E2E46;
+      --bg-secondary-btn: #2A2A3E;
+      --bg-secondary-btn-hover: #34344D;
+      --bg-disabled: #2E2E42;
+
+      --text-primary: #CDD6F4;
+      --text-secondary: #BAC2DE;
+      --text-muted: #A6ADC8;
+      --text-label: #9399B2;
+      --text-dim: #6C7086;
+
+      --accent: #FF007F;
+      --accent-hover: #FF2490;
+      --accent-active: #D9006C;
+      --accent-contrast: #FFFFFF;
+      --accent-soft: #3B1D33;
+      --accent-soft-hover: #4A2340;
+      --accent-soft-text: #FF8AC4;
+      --accent-badge-text: #FF6EB4;
+      --accent-ring: rgba(255, 0, 127, 0.32);
+
+      /* Status Palette */
+      --success: #A6E3A1;
+      --success-bg: #1B2E26;
+      --success-border: #2D5A44;
+
+      --warning: #F9E2AF;
+      --warning-bg: #322C1D;
+      --warning-border: #6E5A2A;
+
+      --error: #F38BA8;
+      --error-bg: #351E28;
+      --error-banner-bg: #321C27;
+      --error-border: #6E3349;
+      --error-btn-bg: #4A2738;
+      --error-btn-hover: #5D3146;
+
+      /* Borders */
+      --border-subtle: #2B2B3F;
+      --border: #313244;
+      --border-strong: #3B3B54;
+      --border-control: #45475A;
+
+      /* Radii & Shadows */
+      --radius-xs: 4px;
+      --radius-sm: 7px;
+      --radius-md: 9px;
+      --radius-lg: 10px;
+      --radius-pill: 999px;
+      --shadow-accent: 0 2px 10px rgba(255, 0, 127, 0.28);
+
+      /* Motion & Focus */
+      --transition-fast: 120ms ease;
+      --transition: 160ms ease;
+      --focus-ring: 0 0 0 3px var(--accent-ring);
+
+      /* Chevron SVG */
+      --icon-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239399B2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      height: auto;
+      background: var(--bg-page);
+    }
+
+    body {
+      width: var(--popup-width);
+      min-height: fit-content;
+      font-family: var(--font-sans);
+      font-size: var(--text-md);
+      line-height: var(--leading-normal);
+      background: var(--bg-page);
+      color: var(--text-primary);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: 16px var(--space-6) 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .brand-icon img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    .brand-name {
+      font-size: var(--text-lg);
+      font-weight: 600;
+      line-height: var(--leading-tight);
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      gap: 6px;
+      height: 24px;
+      padding: 0 10px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-muted);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background-color var(--transition), border-color var(--transition), color var(--transition);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .status-pill.connected {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .status-pill.translating {
+      background: var(--warning-bg);
+      border-color: var(--warning-border);
+      color: var(--warning);
+    }
+
+    .status-pill.error {
+      background: var(--error-bg);
+      border-color: var(--error-border);
+      color: var(--error);
+    }
+
+    .status-pill.checking .status-dot,
+    .status-pill.translating .status-dot {
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    /* Main Content */
+    .content {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 16px var(--space-6) 16px;
+    }
+
+    /* Notices & Offline Banner */
+    .notice-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--space-3);
+      padding: 10px 12px;
+      border-radius: var(--radius-lg);
+      background: var(--warning-bg);
+      border: 1px solid var(--warning-border);
+      color: var(--warning);
+      font-size: var(--text-xs);
+      line-height: 1.45;
+    }
+
+    .notice-banner svg {
+      flex-shrink: 0;
+      width: 15px;
+      height: 15px;
+      margin-top: 1px;
+    }
+
+    .offline-banner {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      border-radius: var(--radius-lg);
+      background: var(--error-banner-bg);
+      border: 1px solid rgba(243, 139, 168, 0.45);
+    }
+
+    .offline-banner-title {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--error);
+    }
+
+    .offline-banner-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .offline-banner-desc {
+      font-size: var(--text-xs);
+      color: var(--text-primary);
+      line-height: 1.45;
+    }
+
+    .offline-banner-desc code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-input);
+      color: var(--accent-soft-text);
+    }
+
+    .btn-reconnect {
+      flex-shrink: 0;
+      height: 26px;
+      padding: 0 10px;
+      border: 1px solid var(--error-border);
+      border-radius: 6px;
+      background: var(--error-btn-bg);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .btn-reconnect:hover:not(:disabled) {
+      background: var(--error-btn-hover);
+      border-color: var(--error);
+    }
+
+    .btn-reconnect:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    /* Field Groups */
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+    }
+
+    .field-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+    }
+
+    .field-label {
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--text-label);
+    }
+
+    .model-badge {
+      display: inline-flex;
+      align-items: center;
+      height: 19px;
+      max-width: 175px;
+      padding: 0 7px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent-badge-text);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Multi-column Model / Effort / Fast Controls */
+    .model-controls {
+      display: grid;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .model-controls.cols-3 {
+      grid-template-columns: minmax(0, 1fr) 86px 64px;
+    }
+
+    .model-controls.cols-2 {
+      grid-template-columns: minmax(0, 1fr) 92px;
+    }
+
+    .model-controls .select {
+      padding-left: 10px;
+      padding-right: 26px;
+      background-position: right 8px center;
+      font-size: 12px;
+      min-width: 0;
+      text-overflow: ellipsis;
+    }
+
+    .fast-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      width: 100%;
+      height: var(--control-height);
+      padding: 0 8px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background-color: var(--bg-control);
+      color: var(--text-label);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+    }
+
+    .fast-toggle:hover:not(:disabled) {
+      border-color: var(--border-control);
+      background-color: var(--bg-control-hover);
+      color: var(--text-primary);
+    }
+
+    .fast-toggle:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    .fast-toggle[aria-checked="true"] {
+      background-color: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-soft-text);
+      font-weight: 600;
+    }
+
+    .fast-toggle[aria-checked="true"]:hover:not(:disabled) {
+      background-color: var(--accent-soft-hover);
+    }
+
+    .fast-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-dim);
+      flex-shrink: 0;
+      transition: background-color var(--transition-fast);
+    }
+
+    .fast-toggle[aria-checked="true"] .fast-dot {
+      background: var(--accent);
+    }
+
+    .field-warn {
+      font-size: var(--text-xs);
+      color: var(--error);
+      line-height: 1.4;
+    }
+
+    /* Segmented Control (macOS style) */
+    .segmented-control {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding: 4px;
+      height: var(--control-height);
+      border-radius: var(--radius-lg);
+      background: var(--bg-track);
+      border: 1px solid var(--border);
+    }
+
+    .segment-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      width: 100%;
+      height: 100%;
+      padding: 0 6px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-label);
+      font-family: inherit;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
+    }
+
+    .segment-btn:hover:not([aria-checked="true"]):not(:disabled) {
+      background: rgba(205, 214, 244, 0.06);
+      color: var(--text-primary);
+    }
+
+    .segment-btn[aria-checked="true"] {
+      background: var(--accent);
+      color: var(--accent-contrast);
+      font-weight: 600;
+    }
+
+    .segment-btn:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    .segment-btn.cli-missing::after {
+      content: "";
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--error);
+      flex-shrink: 0;
+    }
+
+    /* Native Select & Inputs (opaque, zero-overlap) */
+    .select,
+    .input {
+      width: 100%;
+      height: var(--control-height);
+      padding: 0 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background-color: var(--bg-control);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: var(--text-md);
+      transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
+    }
+
+    .select-mono,
+    .input-mono {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+    }
+
+    .select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: var(--icon-chevron);
+      background-repeat: no-repeat;
+      background-position: right 12px center;
+      padding-right: 34px;
+      cursor: pointer;
+    }
+
+    .select option {
+      background-color: var(--bg-page);
+      color: var(--text-primary);
+    }
+
+    .select:hover:not(:disabled),
+    .input:hover:not(:disabled) {
+      border-color: var(--border-control);
+      background-color: var(--bg-control-hover);
+    }
+
+    .select:focus-visible,
+    .input:focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: var(--focus-ring);
+    }
+
+    .select:disabled,
+    .input:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .input[aria-invalid="true"] {
+      border-color: var(--error);
+    }
+
+    /* Language Row */
+    .lang-row {
+      display: grid;
+      grid-template-columns: 120px 22px 1fr;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .source-pill {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: var(--control-height);
+      padding: 0 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: var(--text-sm);
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .lang-arrow {
+      text-align: center;
+      color: var(--text-dim);
+      font-size: 14px;
+      user-select: none;
+    }
+
+    .checkbox-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Checkbox */
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .checkbox-row:has(input:disabled) {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* Progress Card */
+    .progress-card {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding: 12px 14px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+    }
+
+    .progress-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .progress-title {
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .progress-count {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--accent-badge-text);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 7px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-track);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      width: 0%;
+      height: 100%;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      transition: width 220ms ease;
+    }
+
+    .progress-sub {
+      font-size: 11px;
+      color: var(--text-label);
+    }
+
+    /* Primary & Secondary Buttons */
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .action-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      height: var(--action-height);
+      padding: 0 16px;
+      border-radius: var(--radius-lg);
+      border: 1px solid transparent;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color var(--transition-fast), border-color var(--transition-fast),
+        color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-contrast);
+      box-shadow: var(--shadow-accent);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    .btn-primary:active:not(:disabled) {
+      background: var(--accent-active);
+      transform: translateY(1px);
+    }
+
+    .btn-primary:disabled {
+      background: var(--bg-disabled);
+      color: var(--text-dim);
+      border-color: var(--border);
+      box-shadow: none;
+      cursor: not-allowed;
+    }
+
+    .btn-stop {
+      height: 42px;
+      font-size: 13.5px;
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-soft-text);
+    }
+
+    .btn-stop:hover:not(:disabled) {
+      background: var(--accent-soft-hover);
+    }
+
+    .btn-stop:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-secondary {
+      height: 42px;
+      font-size: 13.5px;
+      font-weight: 500;
+      background: var(--bg-secondary-btn);
+      border-color: var(--border-control);
+      color: var(--text-primary);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--bg-secondary-btn-hover);
+      border-color: var(--text-dim);
+    }
+
+    .btn-secondary:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-secondary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    /* Advanced Settings Accordion */
+    .advanced-panel {
+      border-radius: var(--radius-lg);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      transition: border-color var(--transition-fast);
+    }
+
+    .advanced-panel[open] {
+      border-color: var(--border-strong);
+    }
+
+    .advanced-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: 38px;
+      padding: 0 14px;
+      list-style: none;
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      user-select: none;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
+    }
+
+    .advanced-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .advanced-summary:hover {
+      background: rgba(205, 214, 244, 0.04);
+      color: var(--text-primary);
+    }
+
+    .advanced-panel[open] .advanced-summary {
+      color: var(--text-primary);
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .advanced-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--text-label);
+      flex-shrink: 0;
+      transition: transform var(--transition);
+    }
+
+    .advanced-panel[open] .advanced-chevron {
+      transform: rotate(90deg);
+      color: var(--text-primary);
+    }
+
+    .advanced-body {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 12px 14px 14px;
+    }
+
+    .advanced-body .input,
+    .advanced-body .select {
+      height: var(--compact-height);
+      background-color: var(--bg-input);
+      font-size: var(--text-sm);
+    }
+
+    .advanced-body .field-label {
+      font-size: 11px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .utility-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .btn-utility {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 30px;
+      padding: 0 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-control);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: var(--text-xs);
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .btn-utility:hover:not(:disabled) {
+      background: var(--bg-control);
+      color: var(--text-primary);
+      border-color: var(--text-dim);
+    }
+
+    .btn-utility:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* Inline Status Toast */
+    .status-toast {
+      padding: 8px 12px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-size: var(--text-xs);
+      text-align: center;
+      line-height: 1.4;
+    }
+
+    .status-toast.success {
+      background: var(--success-bg);
+      border-color: var(--success-border);
+      color: var(--success);
+    }
+
+    .status-toast.error {
+      background: var(--error-bg);
+      border-color: var(--error-border);
+      color: var(--error);
+    }
+
+    .status-toast:empty {
+      display: none;
+    }
+
+    /* Footer */
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 2px;
+      font-size: var(--text-2xs);
+      color: var(--text-dim);
+    }
+
+    .footer-endpoint {
+      font-family: var(--font-mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .footer-tip {
+      flex-shrink: 0;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 1ms !important;
+        animation-iteration-count: 1ms !important;
+        transition-duration: 1ms !important;
+        transform: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">
+        <img src="icons/icon48.png" alt="" width="28" height="28">
+      </span>
+      <span class="brand-name">CLI 網頁翻譯</span>
+    </div>
+    <div id="connectionStatus" class="status-pill checking" role="status" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="statusText">連線中…</span>
+    </div>
+  </header>
+
+  <main class="content">
+    <!-- Unsupported browser page notice -->
+    <div id="pageNotice" class="notice-banner hidden" role="alert">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"/>
+        <path d="M12 8v4"/>
+        <path d="M12 16h.01"/>
+      </svg>
+      <span id="pageNoticeText"></span>
+    </div>
+
+    <!-- Disconnected error guidance -->
+    <section id="offlineBanner" class="offline-banner hidden" role="alert" aria-live="polite">
+      <div class="offline-banner-title">未連到本機 CLI 橋接服務</div>
+      <div class="offline-banner-row">
+        <p class="offline-banner-desc">請於 Terminal 執行 <code>bridge/start.sh</code>，再按重新連線</p>
+        <button type="button" id="reconnectBtn" class="btn-reconnect">重新連線</button>
+      </div>
+    </section>
+
+    <!-- CLI Engine Segmented Control -->
+    <div class="field-group">
+      <span class="field-label" id="engineLabel">CLI 引擎</span>
+      <div id="engineControl" class="segmented-control" role="radiogroup" aria-labelledby="engineLabel">
+        <button type="button" class="segment-btn" role="radio" aria-checked="false" data-engine="gpt">GPT CLI</button>
+        <button type="button" class="segment-btn" role="radio" aria-checked="false" data-engine="agy">AGY CLI</button>
+        <button type="button" class="segment-btn" role="radio" aria-checked="true" data-engine="grok">Grok CLI</button>
+      </div>
+    </div>
+
+    <!-- Model / Effort / Fast Controls (3 cols for GPT & Grok, 2 cols for AGY) -->
+    <div class="field-group">
+      <div class="field-label-row">
+        <label class="field-label" for="modelSelect" id="modelLabel">模型（Cursor CLI）</label>
+        <span id="modelBadge" class="model-badge"></span>
+      </div>
+      <div id="modelControls" class="model-controls cols-3">
+        <select id="modelSelect" class="select select-mono" aria-label="選擇模型"></select>
+        <select id="effortSelect" class="select" aria-label="選擇推理強度">
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+        <button type="button" id="fastToggle" class="fast-toggle" role="switch" aria-checked="true"
+                aria-label="切換 Fast 模式" title="切換 Fast 快速模式">
+          <span class="fast-dot" aria-hidden="true"></span>
+          <span>Fast</span>
+        </button>
+      </div>
+      <p id="cliUnavailableHint" class="field-warn hidden"></p>
+    </div>
+
+    <!-- Translation Language Row -->
+    <div class="field-group">
+      <label class="field-label" for="targetLanguage">翻譯語言</label>
+      <div class="lang-row">
+        <div class="source-pill" aria-label="來源語言：自動偵測來源">自動偵測來源</div>
+        <span class="lang-arrow" aria-hidden="true">→</span>
+        <select id="targetLanguage" class="select">
+          <option value="Traditional Chinese">繁體中文</option>
+          <option value="Cantonese (Hong Kong, Traditional Chinese)">廣東話口語</option>
+          <option value="Simplified Chinese">簡體中文</option>
+          <option value="English">英文 (English)</option>
+          <option value="Japanese">日文 (日本語)</option>
+          <option value="Korean">韓文 (한국어)</option>
+          <option value="Spanish">西班牙文</option>
+          <option value="French">法文</option>
+          <option value="German">德文</option>
+          <option value="Italian">義大利文</option>
+          <option value="Portuguese">葡萄牙文</option>
+          <option value="Russian">俄文</option>
+          <option value="Vietnamese">越南文</option>
+          <option value="Thai">泰文</option>
+          <option value="Arabic">阿拉伯文</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Display & auto-translate options -->
+    <div class="checkbox-group">
+      <label class="checkbox-row" for="skipChinese" title="勾選後會自動跳過繁體中文同簡體中文段落，只翻譯外文內容以節省時間同 token">
+        <input type="checkbox" id="skipChinese" checked>
+        <span>略過繁體／簡體中文（不翻譯）</span>
+      </label>
+
+      <label class="checkbox-row" for="bilingualMode" title="開啟後每段會顯示一行原文、下一行譯文；關閉則直接原地替換（懸停可睇原文）">
+        <input type="checkbox" id="bilingualMode">
+        <span>雙語對照顯示（一行原文、一行譯文）</span>
+      </label>
+
+      <label class="checkbox-row" for="autoTranslateSite" title="每次瀏覽此網站時自動翻譯，已快取段落會秒速載入">
+        <input type="checkbox" id="autoTranslateSite">
+        <span>每次打開此網站自動翻譯</span>
+      </label>
+    </div>
+
+    <!-- Live Progress Card (shown while translating) -->
+    <section id="progressCard" class="progress-card hidden" aria-live="polite">
+      <div class="progress-header">
+        <span class="progress-title">正在翻譯網頁內容…</span>
+        <span id="progressCount" class="progress-count">0 / 0 批</span>
+      </div>
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
+        <div id="progressBarFill" class="progress-fill"></div>
+      </div>
+      <span id="progressSubtext" class="progress-sub">已完成段落會即時替換顯示</span>
+    </section>
+
+    <!-- Primary Actions -->
+    <div class="actions">
+      <button type="button" id="translateBtn" class="btn btn-primary">翻譯此網頁</button>
+
+      <div id="translatingActions" class="action-split hidden">
+        <button type="button" id="stopBtn" class="btn btn-stop">停止翻譯</button>
+        <button type="button" id="restoreDuringBtn" class="btn btn-secondary">還原原文</button>
+      </div>
+
+      <button type="button" id="restoreBtn" class="btn btn-secondary hidden">還原原文</button>
+    </div>
+
+    <!-- Collapsible Advanced Settings (collapsed by default) -->
+    <details id="advancedSettings" class="advanced-panel">
+      <summary class="advanced-summary">
+        <span>進階設定（並發、批次、橋接位址）</span>
+        <svg class="advanced-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 6 15 12 9 18"/>
+        </svg>
+      </summary>
+      <div class="advanced-body">
+        <div class="field-group">
+          <label class="field-label" for="bridgeUrl">本機橋接位址</label>
+          <input type="url" id="bridgeUrl" class="input input-mono" placeholder="http://127.0.0.1:8787"
+                 spellcheck="false" autocomplete="off" autocapitalize="off">
+        </div>
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label class="field-label" for="parallelRequests">並行請求數</label>
+            <input type="number" id="parallelRequests" class="input input-mono" min="1" max="10" step="1"
+                   title="同時發送嘅翻譯請求數（預設 5）">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="batchSize">每批上限段落</label>
+            <input type="number" id="batchSize" class="input input-mono" min="1" max="80" step="1"
+                   title="每批最多合併嘅段落數，並自動按字元上限動態拆批（預設 40）">
+          </div>
+        </div>
+
+        <div class="utility-row">
+          <button type="button" id="testConnection" class="btn-utility">測試連線</button>
+          <button type="button" id="exportCache" class="btn-utility">匯出快取</button>
+          <button type="button" id="importCache" class="btn-utility">匯入快取</button>
+          <input type="file" id="importCacheFile" accept=".json,application/json" class="hidden">
+        </div>
+      </div>
+    </details>
+
+    <p id="status" class="status-toast" role="status" aria-live="polite"></p>
+
+    <footer class="footer">
+      <span id="footerEndpoint" class="footer-endpoint">127.0.0.1:8787 · 本機唯讀代理</span>
+      <span class="footer-tip">懸停可睇原文</span>
+    </footer>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
