@@ -26,9 +26,11 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 RAW_HOST = os.environ.get("BRIDGE_HOST", "127.0.0.1").strip()
@@ -37,6 +39,20 @@ PORT = int(os.environ.get("BRIDGE_PORT", "8787"))
 MAX_CONCURRENCY = max(1, int(os.environ.get("BRIDGE_MAX_CONCURRENCY", "6")))
 CLI_TIMEOUT_SEC = max(15, int(os.environ.get("BRIDGE_TIMEOUT_SEC", "120")))
 CACHE_SIZE = max(0, int(os.environ.get("BRIDGE_CACHE_SIZE", "500")))
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+MODEL_CACHE_TTL_SEC = _env_int("BRIDGE_MODEL_CACHE_TTL_SEC", 300)
+MODEL_DISCOVERY_TIMEOUT_SEC = max(1, _env_int("BRIDGE_DISCOVERY_TIMEOUT_SEC", 10))
 
 DEFAULT_ENGINE = os.environ.get("BRIDGE_DEFAULT_ENGINE", "grok").strip().lower()
 if DEFAULT_ENGINE not in ("gpt", "agy", "grok"):
@@ -53,6 +69,9 @@ MODEL_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
 # Strictly allow only xAI Grok models on Cursor CLI (e.g. grok-4.7-*, cursor-grok-4.6-*, cursor-grok-4.5-*)
 GROK_MODEL_PATTERN = re.compile(r"^(?:cursor-)?grok-[a-zA-Z0-9._-]+$")
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
+_EFFORT_SUFFIXES = ("xhigh", "medium", "high", "low", "max", "none")
+_SKIPPED_EFFORTS = frozenset({"xhigh", "max", "none"})
 
 
 class ModelRoutingError(ValueError):
@@ -157,6 +176,10 @@ GROK_BASE_ALIASES: dict[str, str] = {
 SEMAPHORE = threading.Semaphore(MAX_CONCURRENCY)
 CACHE_LOCK = threading.Lock()
 RESPONSE_CACHE: OrderedDict[str, str] = OrderedDict()
+MODEL_DISCOVERY_LOCK = threading.Lock()
+MODEL_DISCOVERY_STATE: dict[str, dict[str, Any]] = {}
+MODEL_DISCOVERY_INFLIGHT: dict[str, threading.Event] = {}
+DYNAMIC_GROK_ALIASES: dict[str, str] = {}
 
 
 def find_cli_binary(engine_id: str) -> str | None:
@@ -176,32 +199,572 @@ def find_cli_binary(engine_id: str) -> str | None:
     return None
 
 
+def codex_models_cache_path() -> Path:
+    return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "models_cache.json"
+
+
+def strip_cli_decorations(text: str) -> str:
+    return ZERO_WIDTH_RE.sub("", ANSI_ESCAPE_RE.sub("", text or ""))
+
+
+def _cli_fingerprint(cli_bin: str | None) -> tuple[str | None, int | None]:
+    if not cli_bin:
+        return (None, None)
+    try:
+        real = os.path.realpath(cli_bin)
+    except OSError:
+        return (cli_bin, None)
+    try:
+        return (real, os.stat(real).st_mtime_ns)
+    except OSError:
+        return (real, None)
+
+
+def codex_cache_fingerprint() -> tuple[bool, int | None, int | None]:
+    try:
+        st = codex_models_cache_path().stat()
+        return (True, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (False, None, None)
+
+
+def engine_disk_fingerprint(engine_id: str) -> tuple[Any, ...]:
+    cli_fp = _cli_fingerprint(find_cli_binary(engine_id))
+    if engine_id == "gpt":
+        return (cli_fp, codex_cache_fingerprint())
+    return (cli_fp,)
+
+
+def split_effort_suffix(raw_id: str) -> tuple[str, str | None]:
+    text = raw_id.strip()
+    for eff in _EFFORT_SUFFIXES:
+        suffix = f"-{eff}"
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[: -len(suffix)], eff
+    return text, None
+
+
+def split_fast_and_effort(raw_id: str) -> tuple[str, str | None, bool]:
+    text = raw_id.strip()
+    is_fast = False
+    if text.endswith("-fast") and len(text) > len("-fast"):
+        is_fast = True
+        text = text[: -len("-fast")]
+    base, effort = split_effort_suffix(text)
+    return base, effort, is_fast
+
+
+def _grok_version_key(label: str) -> tuple[int, ...]:
+    match = re.search(r"(\d+(?:\.\d+)*)", label or "")
+    if not match:
+        return (0,)
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _allowed_efforts_from_levels(model: dict[str, Any]) -> list[str]:
+    levels = model.get("supported_reasoning_levels")
+    found: set[str] = set()
+    if isinstance(levels, list):
+        for level in levels:
+            if isinstance(level, dict):
+                name = str(level.get("effort", "")).strip().lower()
+            elif isinstance(level, str):
+                name = level.strip().lower()
+            else:
+                continue
+            if name in ALLOWED_EFFORTS:
+                found.add(name)
+    if not found:
+        return list(ALLOWED_EFFORTS)
+    return [effort for effort in ALLOWED_EFFORTS if effort in found]
+
+
+def parse_gpt_models_payload(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, dict):
+        raw_models = payload.get("models")
+    elif isinstance(payload, list):
+        raw_models = payload
+    else:
+        return []
+    if not isinstance(raw_models, list):
+        return []
+
+    ranked: list[tuple[float, int, str]] = []
+    for idx, model in enumerate(raw_models):
+        if not isinstance(model, dict):
+            continue
+        if model.get("visibility") == "hide":
+            continue
+        slug = model.get("slug")
+        if not isinstance(slug, str) or not MODEL_ID_PATTERN.match(slug):
+            continue
+        priority = model.get("priority")
+        if isinstance(priority, bool) or not isinstance(priority, (int, float)):
+            sort_priority: float = 10**9
+        else:
+            sort_priority = float(priority)
+        ranked.append((sort_priority, idx, slug))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+
+    by_index = {idx: model for idx, model in enumerate(raw_models) if isinstance(model, dict)}
+    result: list[dict[str, Any]] = []
+    for _priority, idx, slug in ranked:
+        model = by_index.get(idx) or {}
+        result.append(
+            {
+                "id": slug,
+                "label": slug,
+                "efforts": _allowed_efforts_from_levels(model),
+                "supports_fast": True,
+                "has_effort_suffix": False,
+                "variant_ids": {},
+            }
+        )
+    return result
+
+
+def parse_agy_models_output(stdout: str) -> list[dict[str, Any]]:
+    grouped: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    for raw_line in (stdout or "").splitlines():
+        line = strip_cli_decorations(raw_line).strip()
+        if "\t" not in line:
+            continue
+        raw_id, _name = line.split("\t", 1)
+        raw_id = raw_id.strip()
+        if not raw_id or not MODEL_ID_PATTERN.match(raw_id):
+            continue
+        base, effort = split_effort_suffix(raw_id)
+        if effort in _SKIPPED_EFFORTS:
+            continue
+        if effort in ALLOWED_EFFORTS:
+            if not base or not MODEL_ID_PATTERN.match(base):
+                continue
+            entry = grouped.get(base)
+            if entry is None:
+                entry = {
+                    "id": base,
+                    "label": base,
+                    "efforts": [],
+                    "supports_fast": False,
+                    "has_effort_suffix": True,
+                    "variant_ids": {},
+                }
+                grouped[base] = entry
+            else:
+                entry["has_effort_suffix"] = True
+            if effort not in entry["efforts"]:
+                entry["efforts"].append(effort)
+            entry["variant_ids"][effort] = raw_id
+            continue
+        entry = grouped.get(raw_id)
+        if entry is None:
+            grouped[raw_id] = {
+                "id": raw_id,
+                "label": raw_id,
+                "efforts": [],
+                "supports_fast": False,
+                "has_effort_suffix": False,
+                "variant_ids": {"": raw_id},
+            }
+        elif entry.get("has_effort_suffix"):
+            entry["variant_ids"].setdefault("", raw_id)
+    for entry in grouped.values():
+        entry["efforts"] = [effort for effort in ALLOWED_EFFORTS if effort in entry["efforts"]]
+    return list(grouped.values())
+
+
+def parse_grok_models_output(stdout: str) -> list[dict[str, Any]]:
+    grouped: OrderedDict[str, dict[str, Any]] = OrderedDict()
+    for raw_line in (stdout or "").splitlines():
+        line = strip_cli_decorations(raw_line).strip()
+        if not line:
+            continue
+        matched = re.match(r"^(\S+)\s+-\s+\S", line)
+        if not matched:
+            continue
+        raw_id = matched.group(1).strip()
+        if not raw_id or not GROK_MODEL_PATTERN.match(raw_id):
+            continue
+        base, effort, is_fast = split_fast_and_effort(raw_id)
+        if effort in _SKIPPED_EFFORTS:
+            continue
+        if effort is not None and effort not in ALLOWED_EFFORTS:
+            continue
+        if not base or not GROK_MODEL_PATTERN.match(base):
+            continue
+        entry = grouped.get(base)
+        if entry is None:
+            entry = {
+                "id": base,
+                "label": re.sub(r"^cursor-", "", base),
+                "efforts": [],
+                "supports_fast": False,
+                "has_effort_suffix": False,
+                "variant_ids": {},
+            }
+            grouped[base] = entry
+        if effort in ALLOWED_EFFORTS:
+            entry["has_effort_suffix"] = True
+            if effort not in entry["efforts"]:
+                entry["efforts"].append(effort)
+            entry["variant_ids"][(effort, is_fast)] = raw_id
+        else:
+            entry["variant_ids"][(None, is_fast)] = raw_id
+        if is_fast:
+            entry["supports_fast"] = True
+    models = list(grouped.values())
+    for entry in models:
+        entry["efforts"] = [effort for effort in ALLOWED_EFFORTS if effort in entry["efforts"]]
+    models.sort(key=lambda item: _grok_version_key(str(item.get("label") or "")), reverse=True)
+    return models
+
+
+def _load_codex_models_payload() -> Any:
+    with codex_models_cache_path().open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _run_models_command(cli_bin: str) -> str:
+    proc = subprocess.run(
+        [cli_bin, "models"],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=MODEL_DISCOVERY_TIMEOUT_SEC,
+        cwd=str(SANDBOX_DIR),
+        shell=False,
+        check=False,
+    )
+    stdout = proc.stdout or ""
+    if proc.returncode != 0 and not stdout.strip():
+        err = clean_cli_output(proc.stderr or proc.stdout or f"exit code {proc.returncode}")
+        raise RuntimeError(err[:300])
+    return stdout
+
+
+def _discover_engine_models(engine_id: str) -> list[dict[str, Any]]:
+    if engine_id == "gpt":
+        return parse_gpt_models_payload(_load_codex_models_payload())
+    if engine_id == "agy":
+        cli_bin = find_cli_binary("agy")
+        if not cli_bin:
+            raise FileNotFoundError("AGY CLI binary not found")
+        return parse_agy_models_output(_run_models_command(cli_bin))
+    if engine_id == "grok":
+        cli_bin = find_cli_binary("grok")
+        if not cli_bin:
+            raise FileNotFoundError("Grok CLI binary not found")
+        return parse_grok_models_output(_run_models_command(cli_bin))
+    raise ModelRoutingError(f"Unsupported engine: {engine_id!r}")
+
+
+def fallback_base_models(engine_id: str) -> list[dict[str, Any]]:
+    spec = ENGINE_SPECS[engine_id]
+    models: list[dict[str, Any]] = []
+    for bm in spec["base_models"]:
+        item: dict[str, Any] = {
+            "id": bm["id"],
+            "label": bm.get("label", bm["id"]),
+            "efforts": list(ALLOWED_EFFORTS),
+            "supports_fast": bool(spec["supports_fast"]),
+            "has_effort_suffix": engine_id != "gpt",
+            "variant_ids": {},
+        }
+        if engine_id == "agy":
+            item["variant_ids"] = {eff: f"{bm['id']}-{eff}" for eff in ALLOWED_EFFORTS}
+        elif engine_id == "grok":
+            vids: dict[tuple[str, bool], str] = {}
+            for eff in ALLOWED_EFFORTS:
+                vids[(eff, False)] = f"{bm['id']}-{eff}"
+                vids[(eff, True)] = f"{bm['id']}-{eff}-fast"
+            item["variant_ids"] = vids
+        models.append(item)
+    return models
+
+
+def _replace_grok_aliases(models: list[dict[str, Any]]) -> None:
+    fresh: dict[str, str] = {}
+    for bm in models:
+        label = str(bm.get("label") or "")
+        base = str(bm.get("id") or "")
+        if label and base and label not in fresh:
+            fresh[label] = base
+    with MODEL_DISCOVERY_LOCK:
+        DYNAMIC_GROK_ALIASES.clear()
+        DYNAMIC_GROK_ALIASES.update(fresh)
+
+
+def canonical_grok_base(base: str) -> str:
+    with MODEL_DISCOVERY_LOCK:
+        mapped = DYNAMIC_GROK_ALIASES.get(base)
+    if mapped:
+        return mapped
+    return GROK_BASE_ALIASES.get(base, base)
+
+
+def _store_model_state(
+    engine_id: str,
+    models: list[dict[str, Any]],
+    source: str,
+    fingerprint: tuple[Any, ...],
+    updated_at: int | None,
+) -> dict[str, Any]:
+    if engine_id == "grok":
+        _replace_grok_aliases(models)
+    state = {
+        "fingerprint": fingerprint,
+        "base_models": models,
+        "source": source,
+        "updated_at": updated_at,
+        "fetched_at": time.time(),
+    }
+    with MODEL_DISCOVERY_LOCK:
+        MODEL_DISCOVERY_STATE[engine_id] = state
+    return state
+
+
+def _store_fallback(engine_id: str, fingerprint: tuple[Any, ...]) -> dict[str, Any]:
+    return _store_model_state(
+        engine_id,
+        fallback_base_models(engine_id),
+        "fallback",
+        fingerprint,
+        None,
+    )
+
+
+def _probe_and_publish(engine_id: str, keep_previous_on_error: bool) -> None:
+    fingerprint = engine_disk_fingerprint(engine_id)
+    try:
+        models = _discover_engine_models(engine_id)
+        if not models:
+            raise RuntimeError(f"empty model list for {engine_id}")
+        source = "live"
+        updated_at: int | None = int(time.time())
+    except Exception:
+        if keep_previous_on_error:
+            with MODEL_DISCOVERY_LOCK:
+                prev = MODEL_DISCOVERY_STATE.get(engine_id)
+                if (
+                    prev is not None
+                    and prev.get("source") == "live"
+                    and prev.get("fingerprint") == fingerprint
+                ):
+                    prev["fetched_at"] = time.time()
+                    return
+        models = fallback_base_models(engine_id)
+        source = "fallback"
+        updated_at = None
+    _store_model_state(engine_id, models, source, fingerprint, updated_at)
+
+
+def _claim_inflight_locked(engine_id: str) -> tuple[threading.Event, bool]:
+    existing = MODEL_DISCOVERY_INFLIGHT.get(engine_id)
+    if existing is not None:
+        return existing, False
+    event = threading.Event()
+    MODEL_DISCOVERY_INFLIGHT[engine_id] = event
+    return event, True
+
+
+def _spawn_model_probe(engine_id: str, event: threading.Event, keep_previous_on_error: bool) -> None:
+    def _run() -> None:
+        try:
+            _probe_and_publish(engine_id, keep_previous_on_error=keep_previous_on_error)
+        except Exception:
+            if not keep_previous_on_error:
+                _store_fallback(engine_id, engine_disk_fingerprint(engine_id))
+        finally:
+            with MODEL_DISCOVERY_LOCK:
+                MODEL_DISCOVERY_INFLIGHT.pop(engine_id, None)
+            event.set()
+
+    threading.Thread(target=_run, name=f"model-refresh-{engine_id}", daemon=True).start()
+
+
+def get_engine_models(engine_id: str, force_refresh: bool = False) -> dict[str, Any]:
+    fingerprint = engine_disk_fingerprint(engine_id)
+    now = time.time()
+
+    with MODEL_DISCOVERY_LOCK:
+        state = MODEL_DISCOVERY_STATE.get(engine_id)
+        if (
+            state is not None
+            and not force_refresh
+            and state.get("fingerprint") == fingerprint
+            and (now - float(state.get("fetched_at", 0.0))) <= MODEL_CACHE_TTL_SEC
+        ):
+            return state
+
+        stale_cache = None
+        if (
+            state is not None
+            and not force_refresh
+            and state.get("fingerprint") == fingerprint
+        ):
+            stale_cache = state
+        event, is_leader = _claim_inflight_locked(engine_id)
+
+    if stale_cache is not None:
+        if is_leader:
+            _spawn_model_probe(engine_id, event, keep_previous_on_error=True)
+        return stale_cache
+
+    if not is_leader:
+        event.wait(timeout=MODEL_DISCOVERY_TIMEOUT_SEC + 5.0)
+        with MODEL_DISCOVERY_LOCK:
+            current = MODEL_DISCOVERY_STATE.get(engine_id)
+        if current is not None:
+            return current
+        return {
+            "fingerprint": fingerprint,
+            "base_models": fallback_base_models(engine_id),
+            "source": "fallback",
+            "updated_at": None,
+            "fetched_at": time.time(),
+        }
+
+    try:
+        _probe_and_publish(engine_id, keep_previous_on_error=False)
+    except Exception:
+        _store_fallback(engine_id, fingerprint)
+    finally:
+        with MODEL_DISCOVERY_LOCK:
+            MODEL_DISCOVERY_INFLIGHT.pop(engine_id, None)
+        event.set()
+
+    with MODEL_DISCOVERY_LOCK:
+        current = MODEL_DISCOVERY_STATE.get(engine_id)
+    if current is None:
+        return _store_fallback(engine_id, fingerprint)
+    return current
+
+
+def public_base_model(bm: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": bm["id"],
+        "label": bm.get("label", bm["id"]),
+        "efforts": list(bm.get("efforts") or []),
+        "supports_fast": bool(bm.get("supports_fast")),
+        "has_effort_suffix": bool(bm.get("has_effort_suffix")),
+    }
+
+
+def adjusted_default_config(engine_id: str, base_models: list[dict[str, Any]]) -> dict[str, Any]:
+    dc = dict(ENGINE_SPECS[engine_id]["default_config"])
+    if not base_models:
+        return dc
+    known_ids = {bm["id"] for bm in base_models}
+    if dc["model"] not in known_ids:
+        by_label = {bm.get("label"): bm["id"] for bm in base_models}
+        dc["model"] = by_label.get(dc["model"], base_models[0]["id"])
+    selected = next((bm for bm in base_models if bm["id"] == dc["model"]), base_models[0])
+    dc["model"] = selected["id"]
+    efforts = list(selected.get("efforts") or [])
+    if efforts and dc.get("effort") not in efforts:
+        dc["effort"] = efforts[0]
+    if engine_id == "agy" or not selected.get("supports_fast"):
+        dc["fast"] = False
+    return dc
+
+
 def compose_effective_model(engine_id: str, base_model: str, effort: str, fast: bool) -> str:
     if engine_id == "gpt":
         return base_model
     if engine_id == "agy":
-        return f"{base_model}-{effort}"
+        return f"{base_model}-{effort}" if effort else base_model
     if engine_id == "grok":
+        if not effort:
+            return f"{base_model}{'-fast' if fast else ''}"
         return f"{base_model}-{effort}{'-fast' if fast else ''}"
     return base_model
 
 
-def list_expanded_models(engine_id: str) -> list[dict[str, Any]]:
-    spec = ENGINE_SPECS[engine_id]
+def select_cli_model(engine_id: str, bm: dict[str, Any], effort: str, fast: bool) -> str:
+    base = str(bm["id"])
+    vids = bm.get("variant_ids") or {}
+    if engine_id == "gpt":
+        return base
+    if engine_id == "agy":
+        if not bm.get("has_effort_suffix"):
+            return str(vids.get("", base))
+        if effort and effort in vids:
+            return str(vids[effort])
+        if effort:
+            return f"{base}-{effort}"
+        return base
+    if engine_id == "grok":
+        has_eff = bool(bm.get("has_effort_suffix"))
+        key = (effort if has_eff else None, bool(fast))
+        if key in vids:
+            chosen = str(vids[key])
+        elif not has_eff:
+            if not fast and (None, False) in vids:
+                chosen = str(vids[(None, False)])
+            elif fast and bm.get("supports_fast"):
+                chosen = str(vids.get((None, True), f"{base}-fast"))
+            else:
+                chosen = str(vids.get((None, False), base))
+        else:
+            chosen = compose_effective_model("grok", base, effort or "low", fast)
+        if not GROK_MODEL_PATTERN.match(chosen):
+            raise ModelRoutingError(
+                f"Grok CLI strictly allows xAI Grok models only; rejected model {chosen!r}."
+            )
+        return chosen
+    return base
+
+
+def list_expanded_models(engine_id: str, base_models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     if engine_id == "gpt":
-        for bm in spec["base_models"]:
-            items.append({"id": bm["id"], "base_model": bm["id"], "label": bm["label"]})
-    elif engine_id == "agy":
-        for bm in spec["base_models"]:
-            for eff in ALLOWED_EFFORTS:
-                full = f"{bm['id']}-{eff}"
+        for bm in base_models:
+            items.append({"id": bm["id"], "base_model": bm["id"], "label": bm.get("label", bm["id"])})
+        return items
+    if engine_id == "agy":
+        for bm in base_models:
+            if not bm.get("has_effort_suffix"):
+                vid = (bm.get("variant_ids") or {}).get("", bm["id"])
+                items.append({"id": vid, "base_model": bm["id"], "label": bm.get("label", bm["id"])})
+                continue
+            efforts = list(bm.get("efforts") or ALLOWED_EFFORTS)
+            vids = bm.get("variant_ids") or {}
+            for eff in efforts:
+                full = vids.get(eff) or f"{bm['id']}-{eff}"
                 items.append({"id": full, "base_model": bm["id"], "effort": eff, "label": full})
-    elif engine_id == "grok":
-        for bm in spec["base_models"]:
-            for eff in ALLOWED_EFFORTS:
-                for is_fast in (True, False):
-                    full = compose_effective_model("grok", bm["id"], eff, is_fast)
+        return items
+    if engine_id == "grok":
+        for bm in base_models:
+            vids = bm.get("variant_ids") or {}
+            if not bm.get("has_effort_suffix"):
+                fast_flags = (True, False) if bm.get("supports_fast") else (False,)
+                emitted = False
+                for is_fast in fast_flags:
+                    full = vids.get((None, is_fast))
+                    if full is None and not vids:
+                        full = bm["id"] + ("-fast" if is_fast else "")
+                    if not full or not GROK_MODEL_PATTERN.match(str(full)):
+                        continue
+                    items.append(
+                        {"id": full, "base_model": bm["id"], "fast": is_fast, "label": full}
+                    )
+                    emitted = True
+                if not emitted and GROK_MODEL_PATTERN.match(str(bm["id"])):
+                    items.append(
+                        {"id": bm["id"], "base_model": bm["id"], "fast": False, "label": bm.get("label", bm["id"])}
+                    )
+                continue
+            efforts = list(bm.get("efforts") or ALLOWED_EFFORTS)
+            fast_flags = (True, False) if bm.get("supports_fast") else (False,)
+            for eff in efforts:
+                for is_fast in fast_flags:
+                    full = vids.get((eff, is_fast))
+                    if full is None:
+                        if vids:
+                            continue
+                        full = compose_effective_model("grok", bm["id"], eff, is_fast)
+                    if not GROK_MODEL_PATTERN.match(str(full)):
+                        continue
                     items.append(
                         {
                             "id": full,
@@ -214,13 +777,45 @@ def list_expanded_models(engine_id: str) -> list[dict[str, Any]]:
     return items
 
 
-def discover_clis() -> dict[str, dict[str, Any]]:
+def discover_clis(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    engine_ids = ("gpt", "agy", "grok")
+    states: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="cli-model-probe") as pool:
+        futures = {
+            engine_id: pool.submit(get_engine_models, engine_id, force_refresh)
+            for engine_id in engine_ids
+        }
+        for engine_id in engine_ids:
+            try:
+                states[engine_id] = futures[engine_id].result(
+                    timeout=MODEL_DISCOVERY_TIMEOUT_SEC + 15
+                )
+            except Exception:
+                with MODEL_DISCOVERY_LOCK:
+                    current = MODEL_DISCOVERY_STATE.get(engine_id)
+                if current is not None:
+                    states[engine_id] = current
+                else:
+                    states[engine_id] = _store_fallback(
+                        engine_id, engine_disk_fingerprint(engine_id)
+                    )
+
     result: dict[str, dict[str, Any]] = {}
-    for engine_id in ("gpt", "agy", "grok"):
+    for engine_id in engine_ids:
         spec = ENGINE_SPECS[engine_id]
+        state = states[engine_id]
+        base_models = list(state.get("base_models") or [])
         cli_bin = find_cli_binary(engine_id)
-        dc = spec["default_config"]
-        default_full = compose_effective_model(engine_id, dc["model"], dc["effort"], dc["fast"])
+        dc = adjusted_default_config(engine_id, base_models)
+        selected = next((bm for bm in base_models if bm["id"] == dc["model"]), None)
+        if selected is None:
+            default_full = compose_effective_model(engine_id, dc["model"], dc["effort"], bool(dc["fast"]))
+        else:
+            effort_for_model = "" if engine_id == "agy" and not selected.get("has_effort_suffix") else dc["effort"]
+            try:
+                default_full = select_cli_model(engine_id, selected, effort_for_model, bool(dc["fast"]))
+            except ModelRoutingError:
+                default_full = selected["id"]
         result[engine_id] = {
             "id": engine_id,
             "label": spec["label"],
@@ -229,10 +824,12 @@ def discover_clis() -> dict[str, dict[str, Any]]:
             "bin": cli_bin,
             "supports_fast": spec["supports_fast"],
             "efforts": list(spec["efforts"]),
-            "default_config": dict(dc),
+            "default_config": dc,
             "default_model": default_full,
-            "base_models": list(spec["base_models"]),
-            "models": list_expanded_models(engine_id),
+            "base_models": [public_base_model(bm) for bm in base_models],
+            "model_source": state.get("source") or "fallback",
+            "models_updated_at": state.get("updated_at"),
+            "models": list_expanded_models(engine_id, base_models),
         }
     return result
 
@@ -261,23 +858,91 @@ def parse_bool_optional(value: Any) -> bool | None:
 
 
 def split_suffix_effort_fast(raw: str) -> tuple[str, str | None, bool | None]:
-    """Parse optional -low/-medium/-high and -fast suffixes from a full model ID."""
+    """Parse optional effort and -fast suffixes from a full model ID."""
     text = raw.strip()
     inferred_fast: bool | None = None
-    inferred_effort: str | None = None
-
-    if text.endswith("-fast"):
+    if text.endswith("-fast") and len(text) > len("-fast"):
         inferred_fast = True
         text = text[: -len("-fast")]
+    base, effort = split_effort_suffix(text)
+    inferred_effort = effort if effort in ALLOWED_EFFORTS else None
+    return base, inferred_effort, inferred_fast
 
-    for eff in ("xhigh", "medium", "high", "low"):
-        if text.endswith(f"-{eff}"):
-            if eff in ALLOWED_EFFORTS:
-                inferred_effort = eff
-            text = text[: -(len(eff) + 1)]
-            break
 
-    return text, inferred_effort, inferred_fast
+def _has_any_prefix(value: str, prefixes: tuple[str, ...]) -> bool:
+    lower = value.lower()
+    return any(lower.startswith(prefix) for prefix in prefixes)
+
+
+def match_catalog_model(
+    engine_id: str,
+    models: list[dict[str, Any]],
+    raw: str,
+) -> tuple[dict[str, Any] | None, str | None, bool | None]:
+    for bm in models:
+        if raw == bm.get("id") or raw == bm.get("label"):
+            return bm, None, None
+        for key, vid in (bm.get("variant_ids") or {}).items():
+            if vid != raw:
+                continue
+            if isinstance(key, tuple) and len(key) == 2:
+                eff, is_fast = key
+                parsed_eff = eff if eff in ALLOWED_EFFORTS else None
+                return bm, parsed_eff, bool(is_fast)
+            if key in ALLOWED_EFFORTS:
+                return bm, str(key), None
+            return bm, None, None
+
+    base, effort, is_fast = split_suffix_effort_fast(raw)
+    if engine_id == "grok" and GROK_MODEL_PATTERN.match(base):
+        base = canonical_grok_base(base)
+    if base == raw and engine_id != "grok":
+        return None, None, None
+    for bm in models:
+        if base == bm.get("id") or base == bm.get("label"):
+            return bm, effort, is_fast
+    return None, None, None
+
+
+def _coerce_listed_effort(
+    bm: dict[str, Any] | None,
+    explicit_effort: str | None,
+    parsed_effort: str | None,
+    fallback: str,
+    *,
+    blank_when_unsuffixed: bool,
+) -> str:
+    if bm is not None and blank_when_unsuffixed and not bm.get("has_effort_suffix"):
+        return explicit_effort or ""
+    effort = explicit_effort or parsed_effort or fallback
+    if bm is None:
+        return effort
+    allowed = list(bm.get("efforts") or [])
+    if allowed and effort not in allowed:
+        if explicit_effort:
+            raise ModelRoutingError(
+                f"Unsupported reasoning_effort: {explicit_effort!r} (expected {'/'.join(allowed)})"
+            )
+        return str(allowed[0])
+    return effort
+
+
+def infer_engine_from_catalog(raw: str) -> str | None:
+    base, _effort, _fast = split_suffix_effort_fast(raw)
+    if GROK_MODEL_PATTERN.match(raw) or GROK_MODEL_PATTERN.match(base):
+        return "grok"
+    for engine_id in ("gpt", "agy"):
+        state = get_engine_models(engine_id, force_refresh=False)
+        bm, _parsed_eff, _parsed_fast = match_catalog_model(
+            engine_id, list(state.get("base_models") or []), raw
+        )
+        if bm is not None:
+            return engine_id
+    if _has_any_prefix(raw, ("gemini-", "claude-")) or _has_any_prefix(base, ("gemini-", "claude-")):
+        return "agy"
+    if _has_any_prefix(raw, ("gpt-", "o3", "o4", "codex")) or _has_any_prefix(base, ("gpt-", "o3", "o4", "codex")):
+        return "gpt"
+    return None
 
 
 def resolve_route(
@@ -312,47 +977,107 @@ def resolve_route(
 
     if not raw or raw.lower() in ("local-model", "default", "auto"):
         target_engine = engine or DEFAULT_ENGINE
-        dc = ENGINE_SPECS[target_engine]["default_config"]
-        effort = normalize_effort(explicit_effort, dc["effort"])
+        state = get_engine_models(target_engine, force_refresh=False)
+        base_models = list(state.get("base_models") or [])
+        dc = adjusted_default_config(target_engine, base_models)
+        selected = next((bm for bm in base_models if bm["id"] == dc["model"]), None)
+        if selected is None and base_models:
+            selected = base_models[0]
+        explicit_given = explicit_effort is not None and str(explicit_effort).strip() != ""
+        explicit_eff_val = normalize_effort(explicit_effort) if explicit_given else None
         fast_opt = parse_bool_optional(explicit_fast)
         fast = dc["fast"] if fast_opt is None else fast_opt
         if target_engine == "agy":
             fast = False
-        cli_model = compose_effective_model(target_engine, dc["model"], effort, fast)
+        effort = _coerce_listed_effort(
+            selected,
+            explicit_eff_val,
+            None,
+            str(dc["effort"]),
+            blank_when_unsuffixed=target_engine == "agy",
+        )
+        if selected is not None and not selected.get("supports_fast") and fast_opt is None:
+            fast = False
+        if selected is None:
+            cli_model = compose_effective_model(target_engine, dc["model"], effort, fast)
+        else:
+            cli_model = select_cli_model(target_engine, selected, effort, fast)
+        if target_engine == "grok" and not GROK_MODEL_PATTERN.match(cli_model):
+            raise ModelRoutingError(
+                f"Grok CLI strictly allows xAI Grok models only; rejected model {cli_model!r}."
+            )
         return target_engine, cli_model, effort, fast
 
     if not MODEL_ID_PATTERN.match(raw):
         raise ModelRoutingError(f"Invalid model identifier: {raw!r}")
 
-    # Infer engine if not explicitly specified
     if engine is None:
-        lower = raw.lower()
-        if lower.startswith(("grok-", "cursor-grok-")):
-            engine = "grok"
-        elif lower.startswith(("gemini-", "claude-")):
-            engine = "agy"
-        elif lower.startswith(("gpt-", "o3", "o4", "codex")):
-            engine = "gpt"
-        else:
+        engine = infer_engine_from_catalog(raw)
+        if engine is None:
             raise ModelRoutingError(f"Cannot route model {raw!r} to any local CLI (gpt/agy/grok).")
 
     fast_opt = parse_bool_optional(explicit_fast)
-    explicit_eff_val = normalize_effort(explicit_effort) if explicit_effort is not None and str(explicit_effort).strip() != "" else None
+    explicit_eff_val = (
+        normalize_effort(explicit_effort)
+        if explicit_effort is not None and str(explicit_effort).strip() != ""
+        else None
+    )
 
     if engine == "gpt":
-        if not raw.lower().startswith(("gpt-", "o3", "o4", "codex")):
+        state = get_engine_models("gpt", force_refresh=False)
+        models = list(state.get("base_models") or [])
+        bm, parsed_eff, parsed_fast = match_catalog_model("gpt", models, raw)
+        base, split_eff, split_fast = split_suffix_effort_fast(raw)
+        parsed_eff = parsed_eff if parsed_eff is not None else split_eff
+        parsed_fast = parsed_fast if parsed_fast is not None else split_fast
+        if bm is None and not _has_any_prefix(raw, ("gpt-", "o3", "o4", "codex")) and not _has_any_prefix(base, ("gpt-", "o3", "o4", "codex")):
             raise ModelRoutingError(f"Model {raw!r} is not supported on GPT CLI (Codex CLI).")
-        base, parsed_eff, parsed_fast = split_suffix_effort_fast(raw)
-        effort = explicit_eff_val or parsed_eff or ENGINE_SPECS["gpt"]["default_config"]["effort"]
-        fast = fast_opt if fast_opt is not None else (parsed_fast if parsed_fast is not None else False)
-        return "gpt", base, effort, fast
+        fallback_effort = ENGINE_SPECS["gpt"]["default_config"]["effort"]
+        if bm is not None and explicit_eff_val is None and parsed_eff is None:
+            selected_efforts = list(bm.get("efforts") or [])
+            if selected_efforts and fallback_effort not in selected_efforts:
+                fallback_effort = str(selected_efforts[0])
+        effort = _coerce_listed_effort(
+            bm,
+            explicit_eff_val,
+            parsed_eff,
+            str(fallback_effort),
+            blank_when_unsuffixed=False,
+        )
+        fast = fast_opt if fast_opt is not None else (True if parsed_fast else False)
+        cli_model = bm["id"] if bm is not None else base
+        return "gpt", cli_model, effort, fast
 
     if engine == "agy":
-        if not raw.lower().startswith(("gemini-", "claude-")):
+        state = get_engine_models("agy", force_refresh=False)
+        models = list(state.get("base_models") or [])
+        bm, parsed_eff, _parsed_fast = match_catalog_model("agy", models, raw)
+        base, split_eff, _split_fast = split_suffix_effort_fast(raw)
+        parsed_eff = parsed_eff if parsed_eff is not None else split_eff
+        if bm is None and not _has_any_prefix(raw, ("gemini-", "claude-")) and not _has_any_prefix(base, ("gemini-", "claude-")):
             raise ModelRoutingError(f"Model {raw!r} is not supported on AGY CLI (Antigravity CLI).")
-        base, parsed_eff, _ = split_suffix_effort_fast(raw)
-        effort = explicit_eff_val or parsed_eff or ENGINE_SPECS["agy"]["default_config"]["effort"]
-        cli_model = compose_effective_model("agy", base, effort, False)
+        if bm is not None and not bm.get("has_effort_suffix"):
+            effort = explicit_eff_val or ""
+            cli_model = select_cli_model("agy", bm, effort, False)
+            return "agy", cli_model, effort, False
+        fallback_effort = ENGINE_SPECS["agy"]["default_config"]["effort"]
+        target = bm
+        if target is None:
+            cli_model = compose_effective_model(
+                "agy",
+                base,
+                explicit_eff_val or parsed_eff or fallback_effort,
+                False,
+            )
+            return "agy", cli_model, explicit_eff_val or parsed_eff or fallback_effort, False
+        effort = _coerce_listed_effort(
+            target,
+            explicit_eff_val,
+            parsed_eff,
+            str(fallback_effort),
+            blank_when_unsuffixed=False,
+        )
+        cli_model = select_cli_model("agy", target, effort, False)
         return "agy", cli_model, effort, False
 
     if engine == "grok":
@@ -361,22 +1086,60 @@ def resolve_route(
                 f"Grok CLI strictly allows xAI Grok models only; rejected model {raw!r}."
             )
         base, parsed_eff, parsed_fast = split_suffix_effort_fast(raw)
-        base = GROK_BASE_ALIASES.get(base, base)
         if not GROK_MODEL_PATTERN.match(base):
             raise ModelRoutingError(
                 f"Grok CLI strictly allows xAI Grok models only; rejected model {raw!r}."
             )
-        effort = explicit_eff_val or parsed_eff or ENGINE_SPECS["grok"]["default_config"]["effort"]
+        state = get_engine_models("grok", force_refresh=False)
+        models = list(state.get("base_models") or [])
+        base = canonical_grok_base(base)
+        if not GROK_MODEL_PATTERN.match(base):
+            raise ModelRoutingError(
+                f"Grok CLI strictly allows xAI Grok models only; rejected model {raw!r}."
+            )
+        bm, matched_eff, matched_fast = match_catalog_model("grok", models, raw)
+        if parsed_eff is None:
+            parsed_eff = matched_eff
+        if parsed_fast is None and matched_fast is not None:
+            parsed_fast = matched_fast
+        if bm is None:
+            for item in models:
+                if item.get("id") == base or item.get("label") == base:
+                    bm = item
+                    break
+        if bm is not None:
+            base = str(bm["id"])
+            if not GROK_MODEL_PATTERN.match(base):
+                raise ModelRoutingError(
+                    f"Grok CLI strictly allows xAI Grok models only; rejected model {raw!r}."
+                )
+        fallback_effort = ENGINE_SPECS["grok"]["default_config"]["effort"]
+        unsuffixed = bm is not None and not bm.get("has_effort_suffix")
+        effort = _coerce_listed_effort(
+            bm,
+            explicit_eff_val,
+            parsed_eff,
+            str(fallback_effort),
+            blank_when_unsuffixed=unsuffixed,
+        )
         if fast_opt is not None:
             fast = fast_opt
         elif parsed_fast is not None:
             fast = parsed_fast
         elif parsed_eff is not None:
-            # Explicit non-fast full model ID like "grok-4.7-low"
+            fast = False
+        elif bm is not None and not bm.get("supports_fast"):
             fast = False
         else:
-            fast = ENGINE_SPECS["grok"]["default_config"]["fast"]
-        cli_model = compose_effective_model("grok", base, effort, fast)
+            fast = bool(ENGINE_SPECS["grok"]["default_config"]["fast"])
+        if bm is not None:
+            cli_model = select_cli_model("grok", bm, effort, fast)
+        else:
+            cli_model = compose_effective_model("grok", base, effort, fast)
+        if not GROK_MODEL_PATTERN.match(cli_model):
+            raise ModelRoutingError(
+                f"Grok CLI strictly allows xAI Grok models only; rejected model {cli_model!r}."
+            )
         return "grok", cli_model, effort, fast
 
     raise ModelRoutingError(f"Unsupported engine: {engine!r}")
@@ -526,11 +1289,15 @@ def run_agy_cli(cli_bin: str, model: str, effort: str, prompt: str) -> str:
         "text",
         "--model",
         model,
-        "--effort",
-        effort,
-        "--sandbox",
-        f"-p={prompt}",
     ]
+    if effort:
+        cmd.extend(["--effort", effort])
+    cmd.extend(
+        [
+            "--sandbox",
+            f"-p={prompt}",
+        ]
+    )
     proc = subprocess.run(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -667,10 +1434,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _refresh_requested(self) -> bool:
+        refresh_values = parse_qs(urlsplit(self.path).query).get("refresh", [])
+        return any(str(value).strip().lower() in {"1", "true"} for value in refresh_values)
+
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0].rstrip("/")
+        force_refresh = self._refresh_requested()
         if path in ("", "/health"):
-            clis = discover_clis()
+            clis = discover_clis(force_refresh=force_refresh)
             with CACHE_LOCK:
                 cache_entries = len(RESPONSE_CACHE)
             self._send_json(
@@ -692,7 +1464,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         if path in ("/v1/models", "/models"):
             now = int(time.time())
-            clis = discover_clis()
+            clis = discover_clis(force_refresh=force_refresh)
             data: list[dict[str, Any]] = []
             groups: dict[str, list[dict[str, Any]]] = {}
 
@@ -921,17 +1693,32 @@ class BridgeHandler(BaseHTTPRequestHandler):
         )
 
 
+def warmup_model_cache() -> None:
+    try:
+        discover_clis(force_refresh=True)
+    except Exception:
+        return
+
+
 def main() -> None:
-    clis = discover_clis()
+    threading.Thread(
+        target=warmup_model_cache,
+        name="model-cache-warmup",
+        daemon=True,
+    ).start()
     server = ThreadingHTTPServer((HOST, PORT), BridgeHandler)
     print(f"CLI 網頁翻譯本機 Bridge 已啟動：http://{HOST}:{PORT}")
     print(f"唯讀空工作目錄：{SANDBOX_DIR}")
     print(f"並發上限：{MAX_CONCURRENCY} | 逾時：{CLI_TIMEOUT_SEC}s | 快取：{CACHE_SIZE} 條")
+    print(f"模型偵測快取：{MODEL_CACHE_TTL_SEC}s | 偵測逾時：{MODEL_DISCOVERY_TIMEOUT_SEC}s")
     for eng_id in ("gpt", "agy", "grok"):
-        info = clis[eng_id]
-        status = f"可用 ({info['bin']})" if info["available"] else "未找到"
-        print(f"  - {info['label']} ({info['subtitle']}): {status} | 預設: {info['default_model']}")
-    print("按 Ctrl+C 停止服務。")
+        spec = ENGINE_SPECS[eng_id]
+        cli_bin = find_cli_binary(eng_id)
+        status = f"可用 ({cli_bin})" if cli_bin else "未找到"
+        dc = spec["default_config"]
+        default_full = compose_effective_model(eng_id, dc["model"], dc["effort"], bool(dc["fast"]))
+        print(f"  - {spec['label']} ({spec['subtitle']}): {status} | 預設: {default_full}")
+    print("本機模型清單於背景偵測中。按 Ctrl+C 停止服務。")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

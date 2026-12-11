@@ -12,6 +12,7 @@ const CLI_DEFAULT_CONFIGS = {
 };
 
 function composeEffectiveModel(engine, baseModel, effort, fast) {
+  if (!effort) return baseModel;
   if (engine === 'agy') return `${baseModel}-${effort}`;
   if (engine === 'grok') return `${baseModel}-${effort}${fast ? '-fast' : ''}`;
   return baseModel;
@@ -19,7 +20,7 @@ function composeEffectiveModel(engine, baseModel, effort, fast) {
 
 // Local CLI invocations commonly take 10-25s per batch; keep generous timeouts
 // above the Bridge's 120s CLI timeout so long pages never abort prematurely.
-const HEALTH_TIMEOUT_MS = 6000;
+const HEALTH_TIMEOUT_MS = 15000;
 const SINGLE_TIMEOUT_MS = 120000;
 const BATCH_TIMEOUT_MS = 135000;
 
@@ -117,7 +118,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       .catch((error) => sendResponse({ success: false, error: error.message }));
     return true;
   } else if (request.action === 'checkBridgeHealth') {
-    checkBridgeHealth(request.bridgeUrl)
+    checkBridgeHealth(request.bridgeUrl, { refresh: Boolean(request.refresh) })
       .then((result) => sendResponse({ success: true, ...result }))
       .catch((error) => sendResponse({ success: false, error: error.message }));
     return true;
@@ -145,7 +146,7 @@ function buildCacheKey(engine, model, effort, fast, targetLanguage, text) {
   return JSON.stringify([
     engine || DEFAULT_CLI_ENGINE,
     model || '',
-    effort || 'low',
+    effort == null ? 'low' : effort,
     Boolean(fast),
     targetLanguage || '',
     text
@@ -235,9 +236,10 @@ async function getProviderSettings() {
       : null;
 
   const baseModel = (savedCfg && savedCfg.model) || fallbackCfg.model;
+  const savedEffort = savedCfg && typeof savedCfg.effort === 'string' ? savedCfg.effort : null;
   const effort =
-    savedCfg && ['low', 'medium', 'high'].includes(savedCfg.effort)
-      ? savedCfg.effort
+    savedEffort === '' || (savedEffort && ['low', 'medium', 'high'].includes(savedEffort))
+      ? savedEffort
       : fallbackCfg.effort;
   const fast =
     engine === 'agy'
@@ -311,13 +313,14 @@ function formatApiError(status, errorText) {
   }
 }
 
-async function checkBridgeHealth(overrideUrl) {
+async function checkBridgeHealth(overrideUrl, options = {}) {
   const baseUrl = normalizeBaseUrl(overrideUrl || (await getProviderSettings()).baseUrl);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  const healthUrl = getHealthEndpoint(baseUrl) + (options && options.refresh ? '?refresh=1' : '');
 
   try {
-    const healthRes = await fetch(getHealthEndpoint(baseUrl), { signal: controller.signal });
+    const healthRes = await fetch(healthUrl, { signal: controller.signal });
     clearTimeout(timeoutId);
 
     if (!healthRes.ok) {

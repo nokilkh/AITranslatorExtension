@@ -89,15 +89,50 @@ function defaultConfigsMap() {
   };
 }
 
-function formatEffectivePreview(engine, cfg) {
+const EFFORT_LABELS = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High'
+};
+
+function isStandaloneModel(modelInfo) {
+  if (!modelInfo || modelInfo.has_effort_suffix !== false) return false;
+  return !Array.isArray(modelInfo.efforts) || modelInfo.efforts.length === 0;
+}
+
+function modelEffortOptions(modelInfo) {
+  if (isStandaloneModel(modelInfo)) return [];
+  const raw = modelInfo && Array.isArray(modelInfo.efforts) && modelInfo.efforts.length > 0
+    ? modelInfo.efforts
+    : ['low', 'medium', 'high'];
+  const options = [];
+  for (const entry of raw) {
+    const value = String(entry || '').trim();
+    if (!value || options.some((opt) => opt.value === value)) continue;
+    options.push({ value, label: EFFORT_LABELS[value] || value });
+  }
+  if (options.length > 0) return options;
+  return ['low', 'medium', 'high'].map((value) => ({ value, label: EFFORT_LABELS[value] }));
+}
+
+function formatEffectivePreview(engine, cfg, modelInfo) {
+  if (isStandaloneModel(modelInfo)) return cfg.model || '';
+
+  const appendEffort = !modelInfo || modelInfo.has_effort_suffix !== false;
+  const allowFast = (!modelInfo || modelInfo.supports_fast !== false) && Boolean(cfg.fast);
+  const effort = cfg.effort || '';
+
   if (engine === 'gpt') {
-    return `${cfg.effort}${cfg.fast ? ' · fast' : ''}`;
+    if (!effort) return cfg.model || '';
+    return `${effort}${allowFast ? ' · fast' : ''}`;
   }
   if (engine === 'agy') {
-    return `${cfg.model}-${cfg.effort}`;
+    if (!appendEffort || !effort) return cfg.model || '';
+    return `${cfg.model}-${effort}`;
   }
-  const shortModel = cfg.model.replace(/^cursor-/, '');
-  return `${shortModel}-${cfg.effort}${cfg.fast ? '-fast' : ''}`;
+  const shortModel = String(cfg.model || '').replace(/^cursor-/, '');
+  if (!appendEffort || !effort) return shortModel;
+  return `${shortModel}-${effort}${allowFast ? '-fast' : ''}`;
 }
 
 function clampNumber(value, min, max, fallback) {
@@ -143,6 +178,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const segmentButtons = Array.from(engineControl.querySelectorAll('.segment-btn'));
   const modelLabel = document.getElementById('modelLabel');
   const modelBadge = document.getElementById('modelBadge');
+  const refreshModelsBtn = document.getElementById('refreshModelsBtn');
   const modelControls = document.getElementById('modelControls');
   const modelSelect = document.getElementById('modelSelect');
   const effortSelect = document.getElementById('effortSelect');
@@ -218,7 +254,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (saved && typeof saved === 'object') {
       cliConfigs[eng] = {
         model: saved.model || def.model,
-        effort: ['low', 'medium', 'high'].includes(saved.effort) ? saved.effort : def.effort,
+        effort: typeof saved.effort === 'string' ? saved.effort : def.effort,
         fast: eng === 'agy' ? false : typeof saved.fast === 'boolean' ? saved.fast : def.fast
       };
     }
@@ -325,6 +361,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  function currentModelInfo() {
+    const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
+    const models = Array.isArray(info.base_models) && info.base_models.length > 0
+      ? info.base_models
+      : DEFAULT_CLI_CATALOG[activeEngine].base_models;
+    return models.find((m) => m.id === cliConfigs[activeEngine].model) || null;
+  }
+
+  function updateModelBadge() {
+    const text = formatEffectivePreview(activeEngine, cliConfigs[activeEngine], currentModelInfo());
+    modelBadge.textContent = text;
+    modelBadge.title = text;
+  }
+
   function renderModelControls() {
     const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
     const cfg = cliConfigs[activeEngine];
@@ -356,17 +406,47 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     modelSelect.value = cfg.model;
 
-    // Slot 2: Effort dropdown (low / medium / high)
-    effortSelect.value = ['low', 'medium', 'high'].includes(cfg.effort) ? cfg.effort : 'low';
+    const modelInfo = baseModels.find((m) => m.id === cfg.model) || null;
+    const effortOptions = modelEffortOptions(modelInfo);
 
-    // Slot 3: Fast toggle (GPT & Grok only)
-    const fastOn = supportsFast ? Boolean(cfg.fast) : false;
-    cfg.fast = fastOn;
-    fastToggle.setAttribute('aria-checked', String(fastOn));
-    fastToggle.title = fastOn ? 'Fast 快速模式：已開啟（點擊關閉）' : 'Fast 快速模式：已關閉（點擊開啟）';
+    // Slot 2: Effort dropdown follows the selected base model
+    effortSelect.innerHTML = '';
+    if (effortOptions.length === 0) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = '—';
+      effortSelect.appendChild(option);
+      effortSelect.value = '';
+      effortSelect.disabled = true;
+      cfg.effort = '';
+    } else {
+      effortOptions.forEach((choice) => {
+        const option = document.createElement('option');
+        option.value = choice.value;
+        option.textContent = choice.label;
+        effortSelect.appendChild(option);
+      });
+      const allowed = effortOptions.map((choice) => choice.value);
+      if (!allowed.includes(cfg.effort)) cfg.effort = allowed[0];
+      effortSelect.disabled = false;
+      effortSelect.value = cfg.effort;
+    }
 
-    // Compact effective config preview badge
-    modelBadge.textContent = formatEffectivePreview(activeEngine, cfg);
+    // Slot 3: Fast toggle. Engines without Fast hide it; a model can still opt out.
+    const fastBlocked = supportsFast && modelInfo && modelInfo.supports_fast === false;
+    if (fastBlocked) {
+      fastToggle.disabled = true;
+      fastToggle.setAttribute('aria-checked', 'false');
+      fastToggle.title = '此模型不支援 Fast 模式';
+    } else {
+      fastToggle.disabled = false;
+      const fastOn = supportsFast ? Boolean(cfg.fast) : false;
+      if (!supportsFast) cfg.fast = false;
+      fastToggle.setAttribute('aria-checked', String(fastOn));
+      fastToggle.title = fastOn ? 'Fast 快速模式：已開啟（點擊關閉）' : 'Fast 快速模式：已關閉（點擊開啟）';
+    }
+
+    updateModelBadge();
 
     if (bridgeState === 'connected' && info.available === false) {
       cliUnavailableHint.textContent = `本機尚未偵測到 ${info.label}（${info.subtitle}）執行檔，請切換其他 CLI 或先安裝。`;
@@ -517,10 +597,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     batchSizeInput.value = batchSize;
 
     const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
+    const modelId = modelSelect.value || cliConfigs[activeEngine].model;
+    const modelInfo = currentModelInfo();
+    const standalone = isStandaloneModel(modelInfo);
+    const fastBlocked = Boolean(info.supports_fast) && modelInfo && modelInfo.supports_fast === false;
     const currentCfg = {
-      model: modelSelect.value || cliConfigs[activeEngine].model,
-      effort: ['low', 'medium', 'high'].includes(effortSelect.value) ? effortSelect.value : 'low',
-      fast: info.supports_fast ? Boolean(cliConfigs[activeEngine].fast) : false
+      model: modelId,
+      effort: standalone ? '' : (effortSelect.value || 'low'),
+      fast: info.supports_fast && !fastBlocked ? Boolean(cliConfigs[activeEngine].fast) : false
     };
     cliConfigs[activeEngine] = currentCfg;
 
@@ -541,7 +625,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // --- Bridge Health & Models Check ----------------------------------------
-  async function checkConnection(showFeedback = false) {
+  function formatRefreshSummary() {
+    const labels = { gpt: 'GPT', agy: 'AGY', grok: 'Grok' };
+    const parts = ['gpt', 'agy', 'grok'].map((engine) => {
+      const models = cliCatalog[engine] && cliCatalog[engine].base_models;
+      const count = Array.isArray(models) ? models.length : 0;
+      return `${labels[engine]} (${count})`;
+    });
+    return `已更新模型清單：${parts.join(' / ')}`;
+  }
+
+  async function checkConnection(showFeedback = false, options = {}) {
+    const refresh = Boolean(options && options.refresh);
     const urlCheck = validateBridgeUrl(bridgeUrlInput.value);
     if (!urlCheck.valid) {
       bridgeState = 'offline';
@@ -554,13 +649,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     bridgeState = 'checking';
     reconnectBtn.disabled = true;
     testConnectionBtn.disabled = true;
+    refreshModelsBtn.disabled = true;
+    refreshModelsBtn.classList.add('is-spinning');
     renderHeaderStatus();
     renderActionState();
 
     try {
       const response = await chrome.runtime.sendMessage({
         action: 'checkBridgeHealth',
-        bridgeUrl: urlCheck.url
+        bridgeUrl: urlCheck.url,
+        refresh
       });
 
       if (!response || !response.success) {
@@ -571,16 +669,26 @@ document.addEventListener('DOMContentLoaded', async () => {
       const liveClis = (response.health && response.health.clis) || {};
 
       for (const eng of ['gpt', 'agy', 'grok']) {
-        if (liveClis[eng]) {
-          nextCatalog[eng].available = Boolean(liveClis[eng].available);
-          if (typeof liveClis[eng].supports_fast === 'boolean') {
-            nextCatalog[eng].supports_fast = liveClis[eng].supports_fast;
+        const live = liveClis[eng];
+        if (live) {
+          nextCatalog[eng].available = Boolean(live.available);
+          if (typeof live.supports_fast === 'boolean') {
+            nextCatalog[eng].supports_fast = live.supports_fast;
           }
-          if (Array.isArray(liveClis[eng].base_models) && liveClis[eng].base_models.length > 0) {
-            nextCatalog[eng].base_models = liveClis[eng].base_models;
+          if (Array.isArray(live.efforts)) {
+            nextCatalog[eng].efforts = live.efforts;
           }
-          if (liveClis[eng].default_config) {
-            nextCatalog[eng].default_config = liveClis[eng].default_config;
+          if (Array.isArray(live.base_models) && live.base_models.length > 0) {
+            nextCatalog[eng].base_models = live.base_models;
+          }
+          if (live.default_config && typeof live.default_config === 'object') {
+            nextCatalog[eng].default_config = live.default_config;
+          }
+          if (typeof live.model_source === 'string') {
+            nextCatalog[eng].model_source = live.model_source;
+          }
+          if ('models_updated_at' in live) {
+            nextCatalog[eng].models_updated_at = live.models_updated_at;
           }
         }
       }
@@ -593,10 +701,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       renderActionState();
 
       if (showFeedback) {
-        const availableNames = ['gpt', 'agy', 'grok']
-          .filter((k) => cliCatalog[k].available)
-          .map((k) => cliCatalog[k].label);
-        showToast(`已連線，可用引擎：${availableNames.join(' / ') || '無'}`, 'success');
+        if (refresh) {
+          showToast(formatRefreshSummary(), 'success');
+        } else {
+          const availableNames = ['gpt', 'agy', 'grok']
+            .filter((k) => cliCatalog[k].available)
+            .map((k) => cliCatalog[k].label);
+          showToast(`已連線，可用引擎：${availableNames.join(' / ') || '無'}`, 'success');
+        }
       }
       return true;
     } catch (error) {
@@ -612,6 +724,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     } finally {
       reconnectBtn.disabled = false;
       testConnectionBtn.disabled = false;
+      refreshModelsBtn.disabled = false;
+      refreshModelsBtn.classList.remove('is-spinning');
     }
   }
 
@@ -644,26 +758,27 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   modelSelect.addEventListener('change', async () => {
     cliConfigs[activeEngine].model = modelSelect.value;
-    modelBadge.textContent = formatEffectivePreview(activeEngine, cliConfigs[activeEngine]);
+    renderModelControls();
     await saveSettings();
   });
 
   effortSelect.addEventListener('change', async () => {
     cliConfigs[activeEngine].effort = effortSelect.value;
-    modelBadge.textContent = formatEffectivePreview(activeEngine, cliConfigs[activeEngine]);
+    updateModelBadge();
     await saveSettings();
   });
 
   fastToggle.addEventListener('click', async () => {
     const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
-    if (!info.supports_fast) return;
+    const modelInfo = currentModelInfo();
+    if (!info.supports_fast || fastToggle.disabled || (modelInfo && modelInfo.supports_fast === false)) return;
     const nextFast = !cliConfigs[activeEngine].fast;
     cliConfigs[activeEngine].fast = nextFast;
     fastToggle.setAttribute('aria-checked', String(nextFast));
     fastToggle.title = nextFast
       ? 'Fast 快速模式：已開啟（點擊關閉）'
       : 'Fast 快速模式：已關閉（點擊開啟）';
-    modelBadge.textContent = formatEffectivePreview(activeEngine, cliConfigs[activeEngine]);
+    updateModelBadge();
     await saveSettings();
   });
 
@@ -707,10 +822,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     );
   });
 
-  reconnectBtn.addEventListener('click', () => checkConnection(true));
+  refreshModelsBtn.addEventListener('click', () => checkConnection(true, { refresh: true }));
+  reconnectBtn.addEventListener('click', () => checkConnection(true, { refresh: true }));
   testConnectionBtn.addEventListener('click', async () => {
     if (await saveSettings()) {
-      await checkConnection(true);
+      await checkConnection(true, { refresh: true });
     }
   });
 
@@ -849,5 +965,5 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  await checkConnection(false);
+  await checkConnection(false, { refresh: false });
 });
