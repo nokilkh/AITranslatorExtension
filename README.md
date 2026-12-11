@@ -5,6 +5,8 @@
 
   **透過本機統一 CLI Bridge，直接以 GPT CLI、AGY CLI、Grok CLI 翻譯任意網頁**
 
+  **繁體中文** | [English](README.en.md)
+
   [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
   [![Manifest V3](https://img.shields.io/badge/Manifest-V3-FF007F.svg)](https://developer.chrome.com/docs/extensions/mv3/)
   [![Python 3 Stdlib](https://img.shields.io/badge/Bridge-Python%203%20Stdlib-3776AB.svg)](bridge/server.py)
@@ -219,7 +221,8 @@ AITranslatorExtension/
 │   └── start.sh           # 本機 Bridge 啟動腳本
 ├── icons/                 # 擴充功能圖示（icon.svg 及 16/48/128px PNG）
 ├── _locales/en/           # 擴充功能名稱與描述
-├── README.md              # 專案說明文件
+├── README.md              # 專案說明文件（繁體中文）
+├── README.en.md           # 專案說明文件（English）
 └── LICENSE                # MIT License
 ```
 
