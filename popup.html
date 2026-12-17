@@ -16,9 +16,8 @@
       color-scheme: dark;
 
       /* Typography */
-      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang HK",
-        "PingFang TC", system-ui, sans-serif;
-      --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
       --text-2xs: 10.5px;
       --text-xs: 11.5px;
       --text-sm: 12.5px;
@@ -104,6 +103,52 @@
       --transition: 160ms ease;
       --focus-ring: 0 0 0 3px var(--accent-ring);
 
+      --space-1px: 1px;
+      --space-2px: 2px;
+      --space-5px: 5px;
+      --space-7px: 7px;
+      --space-9px: 9px;
+      --space-10px: 10px;
+      --space-14px: 14px;
+      --radius-5: 5px;
+      --radius-6: 6px;
+      --radius-round: 50%;
+      --border-width: 1px;
+      --focus-width: 2px;
+      --focus-offset: 2px;
+      --font-weight-normal: 400;
+      --font-weight-medium: 500;
+      --font-weight-semibold: 600;
+      --text-10: 10px;
+      --text-11: 11px;
+      --text-12: 12px;
+      --text-13-5: 13.5px;
+      --text-14: 14px;
+      --header-padding-top: var(--space-5);
+      --header-padding-bottom: var(--space-14px);
+      --control-gap: var(--space-2);
+      --action-gap: var(--space-10px);
+      --color-error-outline: rgba(243, 139, 168, 0.45);
+      --color-segment-hover: rgba(205, 214, 244, 0.06);
+      --color-summary-hover: rgba(205, 214, 244, 0.04);
+      --motion-pulse: 1.6s ease-in-out infinite;
+      --motion-refresh: 0.75s linear infinite;
+      --motion-progress: 220ms ease;
+      --brand-size: 28px;
+      --status-height: 24px;
+      --notice-icon: 15px;
+      --badge-height: 19px;
+      --badge-limit: 140px;
+      --utility-height: 30px;
+      --reconnect-height: 26px;
+      --secondary-height: 42px;
+      --effort-width: 86px;
+      --effort-wide: 92px;
+      --fast-width: 64px;
+      --source-width: 120px;
+      --arrow-width: 22px;
+      --popup-max-height: 600px;
+
       /* Chevron SVG */
       --icon-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239399B2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
     }
@@ -134,8 +179,8 @@
     }
 
     :focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
+      outline: var(--focus-width) solid var(--accent);
+      outline-offset: var(--focus-offset);
     }
 
     /* Header */
@@ -144,14 +189,14 @@
       align-items: center;
       justify-content: space-between;
       gap: var(--space-3);
-      padding: 16px var(--space-6) 14px;
-      border-bottom: 1px solid var(--border-subtle);
+      padding: var(--header-padding-top) var(--space-6) var(--header-padding-bottom);
+      border-bottom: var(--border-width) solid var(--border-subtle);
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: var(--action-gap);
       min-width: 0;
     }
 
@@ -160,9 +205,9 @@
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
-      width: 28px;
-      height: 28px;
-      border-radius: 7px;
+      width: var(--brand-size);
+      height: var(--brand-size);
+      border-radius: var(--radius-sm);
       overflow: hidden;
       user-select: none;
     }
@@ -176,7 +221,7 @@
 
     .brand-name {
       font-size: var(--text-lg);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       line-height: var(--leading-tight);
       color: var(--text-primary);
       white-space: nowrap;
@@ -186,23 +231,23 @@
       display: inline-flex;
       align-items: center;
       flex-shrink: 0;
-      gap: 6px;
-      height: 24px;
-      padding: 0 10px;
+      gap: var(--control-gap);
+      height: var(--status-height);
+      padding: 0 var(--space-10px);
       border-radius: var(--radius-pill);
-      border: 1px solid var(--border);
+      border: var(--border-width) solid var(--border);
       background: var(--bg-surface);
       color: var(--text-muted);
       font-size: var(--text-xs);
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       white-space: nowrap;
       transition: background-color var(--transition), border-color var(--transition), color var(--transition);
     }
 
     .status-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
+      width: var(--space-7px);
+      height: var(--space-7px);
+      border-radius: var(--radius-round);
       background: currentColor;
       flex-shrink: 0;
     }
@@ -227,7 +272,7 @@
 
     .status-pill.checking .status-dot,
     .status-pill.translating .status-dot {
-      animation: pulse 1.6s ease-in-out infinite;
+      animation: pulse var(--motion-pulse);
     }
 
     @keyframes pulse {
@@ -239,8 +284,8 @@
     .content {
       display: flex;
       flex-direction: column;
-      gap: 14px;
-      padding: 16px var(--space-6) 16px;
+      gap: var(--space-14px);
+      padding: var(--space-5) var(--space-6) var(--space-5);
     }
 
     /* Notices & Offline Banner */
@@ -248,10 +293,10 @@
       display: flex;
       align-items: flex-start;
       gap: var(--space-3);
-      padding: 10px 12px;
+      padding: var(--space-10px) var(--space-4);
       border-radius: var(--radius-lg);
       background: var(--warning-bg);
-      border: 1px solid var(--warning-border);
+      border: var(--border-width) solid var(--warning-border);
       color: var(--warning);
       font-size: var(--text-xs);
       line-height: 1.45;
@@ -259,24 +304,24 @@
 
     .notice-banner svg {
       flex-shrink: 0;
-      width: 15px;
-      height: 15px;
-      margin-top: 1px;
+      width: var(--notice-icon);
+      height: var(--notice-icon);
+      margin-top: var(--space-1px);
     }
 
     .offline-banner {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      padding: 12px 14px;
+      gap: var(--space-3);
+      padding: var(--space-4) var(--space-14px);
       border-radius: var(--radius-lg);
       background: var(--error-banner-bg);
-      border: 1px solid rgba(243, 139, 168, 0.45);
+      border: var(--border-width) solid var(--color-error-outline);
     }
 
     .offline-banner-title {
       font-size: var(--text-sm);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       color: var(--error);
     }
 
@@ -284,7 +329,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: var(--action-gap);
     }
 
     .offline-banner-desc {
@@ -295,24 +340,24 @@
 
     .offline-banner-desc code {
       font-family: var(--font-mono);
-      font-size: 11px;
-      padding: 1px 5px;
-      border-radius: 4px;
+      font-size: var(--text-11);
+      padding: var(--space-1px) var(--space-5px);
+      border-radius: var(--radius-xs);
       background: var(--bg-input);
       color: var(--accent-soft-text);
     }
 
     .btn-reconnect {
       flex-shrink: 0;
-      height: 26px;
-      padding: 0 10px;
-      border: 1px solid var(--error-border);
-      border-radius: 6px;
+      height: var(--reconnect-height);
+      padding: 0 var(--space-10px);
+      border: var(--border-width) solid var(--error-border);
+      border-radius: var(--radius-6);
       background: var(--error-btn-bg);
       color: var(--text-primary);
       font-family: inherit;
-      font-size: 11px;
-      font-weight: 600;
+      font-size: var(--text-11);
+      font-weight: var(--font-weight-semibold);
       cursor: pointer;
       white-space: nowrap;
       transition: background-color var(--transition-fast), border-color var(--transition-fast);
@@ -344,14 +389,14 @@
 
     .field-label {
       font-size: var(--text-xs);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
       color: var(--text-label);
     }
 
     .model-meta-group {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--control-gap);
       min-width: 0;
       flex: 0 1 auto;
     }
@@ -367,16 +412,16 @@
     .model-badge {
       display: inline-flex;
       align-items: center;
-      height: 19px;
-      max-width: 140px;
+      height: var(--badge-height);
+      max-width: var(--badge-limit);
       min-width: 0;
-      padding: 0 7px;
-      border-radius: 6px;
+      padding: 0 var(--space-7px);
+      border-radius: var(--radius-6);
       background: var(--accent-soft);
       color: var(--accent-badge-text);
       font-family: var(--font-mono);
-      font-size: 10px;
-      font-weight: 600;
+      font-size: var(--text-10);
+      font-weight: var(--font-weight-semibold);
       line-height: 1;
       white-space: nowrap;
       overflow: hidden;
@@ -387,12 +432,12 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      flex: 0 0 20px;
-      width: 20px;
-      height: 20px;
+      flex: 0 0 var(--space-6);
+      width: var(--space-6);
+      height: var(--space-6);
       padding: 0;
-      border: 1px solid transparent;
-      border-radius: 5px;
+      border: var(--border-width) solid transparent;
+      border-radius: var(--radius-5);
       background: transparent;
       color: var(--text-muted);
       cursor: pointer;
@@ -401,8 +446,8 @@
 
     .model-refresh-btn svg {
       display: block;
-      width: 12px;
-      height: 12px;
+      width: var(--space-4);
+      height: var(--space-4);
     }
 
     .model-refresh-btn:hover:not(:disabled) {
@@ -421,12 +466,12 @@
     }
 
     .model-refresh-btn:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
+      outline: var(--focus-width) solid var(--accent);
+      outline-offset: var(--space-1px);
     }
 
     .is-spinning {
-      animation: model-refresh-spin 0.75s linear infinite;
+      animation: model-refresh-spin var(--motion-refresh);
     }
 
     @keyframes model-refresh-spin {
@@ -437,23 +482,23 @@
     /* Multi-column Model / Effort / Fast Controls */
     .model-controls {
       display: grid;
-      gap: 6px;
+      gap: var(--control-gap);
       align-items: center;
     }
 
     .model-controls.cols-3 {
-      grid-template-columns: minmax(0, 1fr) 86px 64px;
+      grid-template-columns: minmax(0, 1fr) var(--effort-width) var(--fast-width);
     }
 
     .model-controls.cols-2 {
-      grid-template-columns: minmax(0, 1fr) 92px;
+      grid-template-columns: minmax(0, 1fr) var(--effort-wide);
     }
 
     .model-controls .select {
-      padding-left: 10px;
-      padding-right: 26px;
-      background-position: right 8px center;
-      font-size: 12px;
+      padding-left: var(--space-10px);
+      padding-right: var(--reconnect-height);
+      background-position: right var(--space-3) center;
+      font-size: var(--text-12);
       min-width: 0;
       text-overflow: ellipsis;
     }
@@ -462,17 +507,17 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
+      gap: var(--space-5px);
       width: 100%;
       height: var(--control-height);
-      padding: 0 8px;
+      padding: 0 var(--space-3);
       border-radius: var(--radius-md);
-      border: 1px solid var(--border-strong);
+      border: var(--border-width) solid var(--border-strong);
       background-color: var(--bg-control);
       color: var(--text-label);
       font-family: inherit;
-      font-size: 12px;
-      font-weight: 500;
+      font-size: var(--text-12);
+      font-weight: var(--font-weight-medium);
       cursor: pointer;
       white-space: nowrap;
       transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
@@ -492,7 +537,7 @@
       background-color: var(--accent-soft);
       border-color: var(--accent);
       color: var(--accent-soft-text);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
     }
 
     .fast-toggle[aria-checked="true"]:hover:not(:disabled) {
@@ -500,9 +545,9 @@
     }
 
     .fast-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
+      width: var(--space-2);
+      height: var(--space-2);
+      border-radius: var(--radius-round);
       background: var(--text-dim);
       flex-shrink: 0;
       transition: background-color var(--transition-fast);
@@ -527,12 +572,12 @@
     .segmented-control {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 4px;
-      padding: 4px;
+      gap: var(--space-1);
+      padding: var(--space-1);
       height: var(--control-height);
       border-radius: var(--radius-lg);
       background: var(--bg-track);
-      border: 1px solid var(--border);
+      border: var(--border-width) solid var(--border);
     }
 
     .segment-btn {
@@ -540,31 +585,31 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: var(--space-1);
       width: 100%;
       height: 100%;
-      padding: 0 6px;
+      padding: 0 var(--space-2);
       border: none;
       border-radius: var(--radius-sm);
       background: transparent;
       color: var(--text-label);
       font-family: inherit;
       font-size: var(--text-sm);
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       cursor: pointer;
       white-space: nowrap;
       transition: background-color var(--transition-fast), color var(--transition-fast);
     }
 
     .segment-btn:hover:not([aria-checked="true"]):not(:disabled) {
-      background: rgba(205, 214, 244, 0.06);
+      background: var(--color-segment-hover);
       color: var(--text-primary);
     }
 
     .segment-btn[aria-checked="true"] {
       background: var(--accent);
       color: var(--accent-contrast);
-      font-weight: 600;
+      font-weight: var(--font-weight-semibold);
     }
 
     .segment-btn:active:not(:disabled) {
@@ -573,9 +618,9 @@
 
     .segment-btn.cli-missing::after {
       content: "";
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
+      width: var(--space-5px);
+      height: var(--space-5px);
+      border-radius: var(--radius-round);
       background: var(--error);
       flex-shrink: 0;
     }
@@ -585,9 +630,9 @@
     .input {
       width: 100%;
       height: var(--control-height);
-      padding: 0 12px;
+      padding: 0 var(--space-4);
       border-radius: var(--radius-md);
-      border: 1px solid var(--border-strong);
+      border: var(--border-width) solid var(--border-strong);
       background-color: var(--bg-control);
       color: var(--text-primary);
       font-family: inherit;
@@ -606,8 +651,8 @@
       -webkit-appearance: none;
       background-image: var(--icon-chevron);
       background-repeat: no-repeat;
-      background-position: right 12px center;
-      padding-right: 34px;
+      background-position: right var(--space-4) center;
+      padding-right: var(--compact-height);
       cursor: pointer;
     }
 
@@ -642,9 +687,9 @@
     /* Language Row */
     .lang-row {
       display: grid;
-      grid-template-columns: 120px 22px 1fr;
+      grid-template-columns: var(--source-width) var(--arrow-width) 1fr;
       align-items: center;
-      gap: 4px;
+      gap: var(--space-1);
     }
 
     .source-pill {
@@ -652,10 +697,10 @@
       align-items: center;
       justify-content: center;
       height: var(--control-height);
-      padding: 0 10px;
+      padding: 0 var(--space-10px);
       border-radius: var(--radius-md);
       background: var(--bg-surface);
-      border: 1px solid var(--border);
+      border: var(--border-width) solid var(--border);
       color: var(--text-muted);
       font-size: var(--text-sm);
       white-space: nowrap;
@@ -665,21 +710,21 @@
     .lang-arrow {
       text-align: center;
       color: var(--text-dim);
-      font-size: 14px;
+      font-size: var(--text-14);
       user-select: none;
     }
 
     .checkbox-group {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: var(--space-3);
     }
 
     /* Checkbox */
     .checkbox-row {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: var(--space-3);
       font-size: var(--text-sm);
       color: var(--text-secondary);
       cursor: pointer;
@@ -687,8 +732,8 @@
     }
 
     .checkbox-row input[type="checkbox"] {
-      width: 16px;
-      height: 16px;
+      width: var(--space-5);
+      height: var(--space-5);
       margin: 0;
       accent-color: var(--accent);
       cursor: pointer;
@@ -704,29 +749,29 @@
     .progress-card {
       display: flex;
       flex-direction: column;
-      gap: 9px;
-      padding: 12px 14px;
+      gap: var(--space-9px);
+      padding: var(--space-4) var(--space-14px);
       border-radius: var(--radius-lg);
       background: var(--bg-card);
-      border: 1px solid var(--border-strong);
+      border: var(--border-width) solid var(--border-strong);
     }
 
     .progress-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: var(--space-3);
     }
 
     .progress-title {
       font-size: var(--text-sm);
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       color: var(--text-primary);
     }
 
     .progress-count {
       font-family: var(--font-mono);
-      font-size: 12px;
+      font-size: var(--text-12);
       color: var(--accent-badge-text);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
@@ -734,7 +779,7 @@
 
     .progress-track {
       width: 100%;
-      height: 7px;
+      height: var(--space-7px);
       border-radius: var(--radius-pill);
       background: var(--bg-track);
       overflow: hidden;
@@ -745,11 +790,11 @@
       height: 100%;
       border-radius: var(--radius-pill);
       background: var(--accent);
-      transition: width 220ms ease;
+      transition: width var(--motion-progress);
     }
 
     .progress-sub {
-      font-size: 11px;
+      font-size: var(--text-11);
       color: var(--text-label);
     }
 
@@ -757,28 +802,28 @@
     .actions {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: var(--space-3);
     }
 
     .action-split {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      gap: var(--action-gap);
     }
 
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
+      gap: var(--space-3);
       width: 100%;
       height: var(--action-height);
-      padding: 0 16px;
+      padding: 0 var(--space-5);
       border-radius: var(--radius-lg);
-      border: 1px solid transparent;
+      border: var(--border-width) solid transparent;
       font-family: inherit;
-      font-size: 14px;
-      font-weight: 600;
+      font-size: var(--text-14);
+      font-weight: var(--font-weight-semibold);
       cursor: pointer;
       transition: background-color var(--transition-fast), border-color var(--transition-fast),
         color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
@@ -796,7 +841,7 @@
 
     .btn-primary:active:not(:disabled) {
       background: var(--accent-active);
-      transform: translateY(1px);
+      transform: translateY(var(--space-1px));
     }
 
     .btn-primary:disabled {
@@ -808,8 +853,8 @@
     }
 
     .btn-stop {
-      height: 42px;
-      font-size: 13.5px;
+      height: var(--secondary-height);
+      font-size: var(--text-13-5);
       background: var(--accent-soft);
       border-color: var(--accent);
       color: var(--accent-soft-text);
@@ -820,13 +865,13 @@
     }
 
     .btn-stop:active:not(:disabled) {
-      transform: translateY(1px);
+      transform: translateY(var(--space-1px));
     }
 
     .btn-secondary {
-      height: 42px;
-      font-size: 13.5px;
-      font-weight: 500;
+      height: var(--secondary-height);
+      font-size: var(--text-13-5);
+      font-weight: var(--font-weight-medium);
       background: var(--bg-secondary-btn);
       border-color: var(--border-control);
       color: var(--text-primary);
@@ -838,7 +883,7 @@
     }
 
     .btn-secondary:active:not(:disabled) {
-      transform: translateY(1px);
+      transform: translateY(var(--space-1px));
     }
 
     .btn-secondary:disabled {
@@ -850,7 +895,7 @@
     .advanced-panel {
       border-radius: var(--radius-lg);
       background: var(--bg-surface);
-      border: 1px solid var(--border);
+      border: var(--border-width) solid var(--border);
       overflow: hidden;
       transition: border-color var(--transition-fast);
     }
@@ -863,14 +908,14 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      height: 38px;
-      padding: 0 14px;
+      gap: var(--space-3);
+      height: var(--control-height);
+      padding: 0 var(--space-14px);
       list-style: none;
       cursor: pointer;
       color: var(--text-muted);
       font-size: var(--text-sm);
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       user-select: none;
       transition: background-color var(--transition-fast), color var(--transition-fast);
     }
@@ -880,19 +925,19 @@
     }
 
     .advanced-summary:hover {
-      background: rgba(205, 214, 244, 0.04);
+      background: var(--color-summary-hover);
       color: var(--text-primary);
     }
 
     .advanced-panel[open] .advanced-summary {
       color: var(--text-primary);
-      font-weight: 600;
-      border-bottom: 1px solid var(--border);
+      font-weight: var(--font-weight-semibold);
+      border-bottom: var(--border-width) solid var(--border);
     }
 
     .advanced-chevron {
-      width: 14px;
-      height: 14px;
+      width: var(--space-14px);
+      height: var(--space-14px);
       color: var(--text-label);
       flex-shrink: 0;
       transition: transform var(--transition);
@@ -906,8 +951,8 @@
     .advanced-body {
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      padding: 12px 14px 14px;
+      gap: var(--space-4);
+      padding: var(--space-4) var(--space-14px) var(--space-14px);
     }
 
     .advanced-body .input,
@@ -918,34 +963,34 @@
     }
 
     .advanced-body .field-label {
-      font-size: 11px;
+      font-size: var(--text-11);
     }
 
     .grid-2 {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      gap: var(--action-gap);
     }
 
     .utility-row {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
+      gap: var(--space-3);
     }
 
     .btn-utility {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      height: 30px;
-      padding: 0 6px;
+      height: var(--utility-height);
+      padding: 0 var(--space-2);
       border-radius: var(--radius-sm);
-      border: 1px solid var(--border-control);
+      border: var(--border-width) solid var(--border-control);
       background: transparent;
       color: var(--text-secondary);
       font-family: inherit;
       font-size: var(--text-xs);
-      font-weight: 500;
+      font-weight: var(--font-weight-medium);
       cursor: pointer;
       white-space: nowrap;
       transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
@@ -964,10 +1009,10 @@
 
     /* Inline Status Toast */
     .status-toast {
-      padding: 8px 12px;
+      padding: var(--space-3) var(--space-4);
       border-radius: var(--radius-md);
       background: var(--bg-surface);
-      border: 1px solid var(--border);
+      border: var(--border-width) solid var(--border);
       color: var(--text-secondary);
       font-size: var(--text-xs);
       text-align: center;
@@ -995,8 +1040,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding-top: 2px;
+      gap: var(--space-3);
+      padding-top: var(--space-2px);
       font-size: var(--text-2xs);
       color: var(--text-dim);
     }
@@ -1016,18 +1061,51 @@
       display: none !important;
     }
 
+    body {
+      max-height: var(--popup-max-height);
+      overflow-y: auto;
+      overflow-x: hidden;
+      font-weight: var(--font-weight-normal);
+    }
+
+    .advanced-body > *, .grid-2 > *, .field-group, .select, .input, .footer-endpoint {
+      min-width: 0;
+    }
+
+    .settings-note, .origin-label {
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      line-height: var(--leading-normal);
+      overflow-wrap: anywhere;
+    }
+
+    .origin-label { font-family: var(--font-mono); }
+    .settings-note:empty { display: none; }
+    .advanced-section {
+      display: grid;
+      gap: var(--space-3);
+      padding-top: var(--space-4);
+      border-top: var(--border-width) solid var(--border-strong);
+    }
+
+    .advanced-section h2 {
+      font-size: var(--text-md);
+      font-weight: var(--font-weight-semibold);
+    }
+
+    .btn-utility:active:not(:disabled) { background: var(--bg-control-hover); }
+    .btn-secondary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .settings-note.warning { color: var(--warning); }
+    .settings-note.error { color: var(--error); }
+    .single-action { grid-template-columns: 1fr; }
+
     @media (prefers-reduced-motion: reduce) {
       *,
       *::before,
       *::after {
-        animation-duration: 1ms !important;
-        animation-iteration-count: 1ms !important;
-        transition-duration: 1ms !important;
-        transform: none !important;
-      }
-
-      .is-spinning {
         animation: none !important;
+        transition: none !important;
+        scroll-behavior: auto !important;
       }
     }
   </style>
@@ -1059,9 +1137,9 @@
 
     <!-- Disconnected error guidance -->
     <section id="offlineBanner" class="offline-banner hidden" role="alert" aria-live="polite">
-      <div class="offline-banner-title">未連到本機 CLI 橋接服務</div>
+      <div class="offline-banner-title">未連到 CLI 橋接服務</div>
       <div class="offline-banner-row">
-        <p class="offline-banner-desc">請於 Terminal 執行 <code>bridge/start.sh</code>，再按重新連線</p>
+        <p id="offlineHelp" class="offline-banner-desc">請於 Terminal 執行 <code>bridge/start.sh</code>，再按重新連線</p>
         <button type="button" id="reconnectBtn" class="btn-reconnect">重新連線</button>
       </div>
     </section>
@@ -1155,7 +1233,7 @@
     <!-- Live Progress Card (shown while translating) -->
     <section id="progressCard" class="progress-card hidden" aria-live="polite">
       <div class="progress-header">
-        <span class="progress-title">正在翻譯網頁內容…</span>
+        <span class="progress-title" id="progressTitle">正在翻譯網頁內容…</span>
         <span id="progressCount" class="progress-count">0 / 0 批</span>
       </div>
       <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
@@ -1163,6 +1241,9 @@
       </div>
       <span id="progressSubtext" class="progress-sub">已完成段落會即時替換顯示</span>
     </section>
+
+    <p class="settings-note" id="watchingNotice" role="status"></p>
+    <p class="settings-note" id="activeSessionHint"></p>
 
     <!-- Primary Actions -->
     <div class="actions">
@@ -1173,23 +1254,38 @@
         <button type="button" id="restoreDuringBtn" class="btn btn-secondary">還原原文</button>
       </div>
 
-      <button type="button" id="restoreBtn" class="btn btn-secondary hidden">還原原文</button>
+      <div id="translatedActions" class="action-split hidden">
+        <button type="button" id="retranslateBtn" class="btn btn-primary">重新翻譯</button>
+        <button type="button" id="restoreBtn" class="btn btn-secondary">還原原文</button>
+      </div>
     </div>
 
     <!-- Collapsible Advanced Settings (collapsed by default) -->
     <details id="advancedSettings" class="advanced-panel">
       <summary class="advanced-summary">
-        <span>進階設定（並發、批次、橋接位址）</span>
+        <span>進階設定（橋接、效能與私隱）</span>
         <svg class="advanced-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="9 6 15 12 9 18"/>
         </svg>
       </summary>
       <div class="advanced-body">
         <div class="field-group">
-          <label class="field-label" for="bridgeUrl">本機橋接位址</label>
+          <label class="field-label" for="bridgeUrl">橋接位址</label>
           <input type="url" id="bridgeUrl" class="input input-mono" placeholder="http://127.0.0.1:8787"
                  spellcheck="false" autocomplete="off" autocapitalize="off">
         </div>
+
+        <p id="remoteBridgeNotice" class="settings-note warning"></p>
+        <div class="field-group">
+          <label class="field-label" for="bridgeAuthToken">配對 Token（選填，只限本次瀏覽器工作階段）</label>
+          <input id="bridgeAuthToken" class="input input-mono" type="password" autocomplete="off" spellcheck="false" maxlength="256">
+          <p id="pairingStatus" class="settings-note"></p>
+        </div>
+        <div class="grid-2">
+          <button type="button" id="applyBridgeBtn" class="btn btn-primary">驗證並套用</button>
+          <button type="button" id="forgetBridgeToken" class="btn-utility">解除配對</button>
+        </div>
+        <p id="bridgeFeedback" class="settings-note" role="status"></p>
 
         <div class="grid-2">
           <div class="field-group">
@@ -1204,8 +1300,43 @@
           </div>
         </div>
 
+        <section class="advanced-section">
+          <h2>目前網站</h2>
+          <p class="origin-label" id="currentOrigin"></p>
+          <label class="field-label" for="autoTranslateScope">自動翻譯範圍</label>
+          <select class="select" id="autoTranslateScope">
+            <option value="origin">僅限以上網址來源（協定及連接埠相同）</option>
+            <option value="host">同一主機的 HTTP、HTTPS 及所有連接埠</option>
+          </select>
+          <p id="legacyAutoNotice" class="settings-note warning"></p>
+          <label class="checkbox-row"><input type="checkbox" id="excludeCurrentOrigin">排除此來源，停止手動及自動翻譯</label>
+        </section>
+        <section class="advanced-section">
+          <h2>私隱與快取</h2>
+          <label class="checkbox-row"><input type="checkbox" id="persistentCacheEnabled" checked>在此裝置保存原文及譯文</label>
+          <p class="settings-note">停用後會停止現有翻譯，保留已儲存資料。新翻譯需要支援停用快取的 Bridge。</p>
+          <label class="field-label" for="cacheRetentionDays">保留期限（到期後於下次使用時清理）</label>
+          <select id="cacheRetentionDays" class="select">
+            <option value="1">1 日</option><option value="7">7 日</option>
+            <option value="30" selected>30 日</option><option value="90">90 日</option>
+            <option value="0">不限期</option>
+          </select>
+          <div class="grid-2">
+            <button type="button" id="clearOriginCache" class="btn-utility">清除此來源快取</button>
+            <button type="button" id="clearAllCache" class="btn-utility">清除全部新版快取</button>
+          </div>
+          <p class="settings-note" id="cachePrivacyNotice">只清除擴充功能內的快取。匯出檔包含完整原文及譯文，可能涉及私隱，請勿隨意分享。</p>
+          <div id="legacyCacheControls" class="hidden">
+            <p id="legacyCacheNotice" class="settings-note warning"></p>
+            <div class="utility-row">
+              <button type="button" id="claimLegacy" class="btn-utility">認領舊快取</button>
+              <button type="button" id="exportLegacy" class="btn-utility">匯出舊版</button>
+              <button type="button" id="clearLegacy" class="btn-utility">清除舊版</button>
+            </div>
+          </div>
+        </section>
         <div class="utility-row">
-          <button type="button" id="testConnection" class="btn-utility">測試連線</button>
+          <button type="button" id="testConnection" class="btn-utility">測試現用連線</button>
           <button type="button" id="exportCache" class="btn-utility">匯出快取</button>
           <button type="button" id="importCache" class="btn-utility">匯入快取</button>
           <input type="file" id="importCacheFile" accept=".json,application/json" class="hidden">
@@ -1216,11 +1347,12 @@
     <p id="status" class="status-toast" role="status" aria-live="polite"></p>
 
     <footer class="footer">
-      <span id="footerEndpoint" class="footer-endpoint">127.0.0.1:8787 · 本機唯讀代理</span>
+      <span id="footerEndpoint" class="footer-endpoint">尚未驗證橋接服務</span>
       <span class="footer-tip">懸停可睇原文</span>
     </footer>
   </main>
 
+  <script src="bridge-contract.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

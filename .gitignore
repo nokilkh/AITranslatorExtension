@@ -1,36 +1,118 @@
-# OS files
+# Local tools, editors and workspaces
+.plans/
+.codex/
+.cursor/
+.gemini/
+.agents/
+.claude/
+.vscode/
+.idea/
+*.swp
+*~
 .DS_Store
 Thumbs.db
 
-# Python
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-venv/
-.venv/
+# Plans, reviews and local model output
+*.local.md
+*.plan.md
+*.review.md
+*_plan.md
+*_review.md
+*_review_notes.md
+*_plan_notes.md
+*-[Pp][Ll][Aa][Nn].md
+*-[Rr][Ee][Vv][Ii][Ee][Ww].md
+[Pp][Ll][Aa][Nn].md
+[Rr][Ee][Vv][Ii][Ee][Ww].md
+*-plan-notes.md
+*-review-notes.md
+plan-*.md
+review-*.md
+plan_notes*.md
+review_notes*.md
+plans/
+reviews/
+model-output/
+*.prompt.txt
+*.response.txt
 
-# Environment & logs
-.env
-.env.*
+# Credentials and local configuration
+.env*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.token
+credentials*.json
+secrets*.json
+cookies*.txt
+cookies*.json
+bridge/*.local.json
+bridge/*.local.plist
+bridge/.empty-workspace/
+
+# Runtime and diagnostic artifacts
+ai-translator-cache*.json
 logs/
 *.log
-
-# Editor directories
-.idea/
-.vscode/
-*.swp
-*~
-
-# Temporary & packaging artifacts
+*.log.*
+debug/
+debug-*.json
+debug-*.txt
+*.debug
 tmp/
 temp/
 *.tmp
-*.crx
-*.pem
-bridge/.empty-workspace/
+*.tmp.*
+*.bak
+.cache/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.har
+*.trace
+*.out
 
-# Local AI collaboration & internal dev docs
+# Local test results and captures
+test-results/
+test-output/
+test-output.*
+*.test-output.*
+playwright-report/
+coverage/
+.coverage*
+screenshots/
+[Ss]creenshot*.png
+[Ss]creenshot*.jpg
+[Ss]creenshot*.webp
+*-screenshot*.png
+Screen Shot*.png
+截圖*.png
+截圖*.jpg
+recordings/
+*.mov
+*.mp4
+*.webm
+artifacts/
+
+# Python, dependencies and packages
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+node_modules/
+dist/
+build/
+DerivedData/
+.build/
+*.crx
+*.zip
+
+# Local handoff and development documents
 AGENTS.md
-PROGRESS.md
+GEMINI.md
+CLAUDE.md
 REQUIREMENTS.md
+PROGRESS.md
+.cursorignore

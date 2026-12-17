@@ -12,8 +12,10 @@
     "contextMenus"
   ],
   "host_permissions": [
-    "http://localhost:*/*",
-    "http://127.0.0.1:*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
     "https://*/*"
   ],
   "action": {
@@ -32,7 +34,8 @@
         "https://*/*"
       ],
       "exclude_matches": [
-        "https://chrome.google.com/*"
+        "https://chrome.google.com/*",
+        "https://chromewebstore.google.com/*"
       ],
       "js": [
         "content.js"

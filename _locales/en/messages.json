@@ -1,4 +1,4 @@
 {
   "extName": { "message": "CLI 網頁翻譯 (AI Translator)" },
-  "extDescription": { "message": "Translate web pages locally using GPT CLI, AGY CLI, or Grok CLI via a read-only local bridge." }
+  "extDescription": { "message": "Translate web pages via a CLI bridge using GPT, AGY or Grok. Page text may be sent to cloud AI providers." }
 }

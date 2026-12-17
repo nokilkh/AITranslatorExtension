@@ -3,28 +3,6 @@
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8787';
 const DEFAULT_ENGINE = 'grok';
 const DEFAULT_TARGET_LANGUAGE = 'Traditional Chinese';
-const DEFAULT_EXECUTION = { parallelRequests: 5, batchSize: 40 };
-
-const MIN_PARALLEL_REQUESTS = 1;
-const MAX_PARALLEL_REQUESTS = 10;
-const MIN_BATCH_SIZE = 1;
-const MAX_BATCH_SIZE = 80;
-const PERF_DEFAULTS_VERSION = 2;
-
-const CACHE_EXPORT_FORMAT = 'ai-translator-cache';
-const CACHE_EXPORT_VERSION = 1;
-
-const UNSUPPORTED_URL_PREFIXES = [
-  'chrome://',
-  'chrome-extension://',
-  'edge://',
-  'about:',
-  'moz-extension://',
-  'view-source:',
-  'https://chrome.google.com/webstore',
-  'https://chromewebstore.google.com'
-];
-
 const DEFAULT_CLI_CATALOG = {
   gpt: {
     id: 'gpt',
@@ -77,10 +55,6 @@ const DEFAULT_CLI_CATALOG = {
   }
 };
 
-function cloneDefaultCatalog() {
-  return JSON.parse(JSON.stringify(DEFAULT_CLI_CATALOG));
-}
-
 function defaultConfigsMap() {
   return {
     gpt: { ...DEFAULT_CLI_CATALOG.gpt.default_config },
@@ -95,461 +69,241 @@ const EFFORT_LABELS = {
   high: 'High'
 };
 
-function isStandaloneModel(modelInfo) {
-  if (!modelInfo || modelInfo.has_effort_suffix !== false) return false;
-  return !Array.isArray(modelInfo.efforts) || modelInfo.efforts.length === 0;
-}
 
-function modelEffortOptions(modelInfo) {
-  if (isStandaloneModel(modelInfo)) return [];
-  const raw = modelInfo && Array.isArray(modelInfo.efforts) && modelInfo.efforts.length > 0
-    ? modelInfo.efforts
-    : ['low', 'medium', 'high'];
-  const options = [];
-  for (const entry of raw) {
-    const value = String(entry || '').trim();
-    if (!value || options.some((opt) => opt.value === value)) continue;
-    options.push({ value, label: EFFORT_LABELS[value] || value });
-  }
-  if (options.length > 0) return options;
-  return ['low', 'medium', 'high'].map((value) => ({ value, label: EFFORT_LABELS[value] }));
-}
-
-function formatEffectivePreview(engine, cfg, modelInfo) {
-  if (isStandaloneModel(modelInfo)) return cfg.model || '';
-
-  const appendEffort = !modelInfo || modelInfo.has_effort_suffix !== false;
-  const allowFast = (!modelInfo || modelInfo.supports_fast !== false) && Boolean(cfg.fast);
-  const effort = cfg.effort || '';
-
-  if (engine === 'gpt') {
-    if (!effort) return cfg.model || '';
-    return `${effort}${allowFast ? ' · fast' : ''}`;
-  }
-  if (engine === 'agy') {
-    if (!appendEffort || !effort) return cfg.model || '';
-    return `${cfg.model}-${effort}`;
-  }
-  const shortModel = String(cfg.model || '').replace(/^cursor-/, '');
-  if (!appendEffort || !effort) return shortModel;
-  return `${shortModel}-${effort}${allowFast ? '-fast' : ''}`;
-}
-
-function clampNumber(value, min, max, fallback) {
-  const parsed = parseInt(value, 10);
-  if (Number.isNaN(parsed)) return fallback;
-  return Math.min(max, Math.max(min, parsed));
-}
-
-function isUnsupportedUrl(url) {
-  if (!url) return true;
-  return UNSUPPORTED_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
-}
-
-function validateBridgeUrl(rawUrl) {
-  const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
-  if (!trimmed) {
-    return { valid: false, error: '請輸入本機橋接位址（例如 http://127.0.0.1:8787）。' };
-  }
-  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-    return { valid: false, error: '橋接位址必須以 http:// 或 https:// 開頭。' };
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (!parsed.hostname) {
-      return { valid: false, error: '橋接位址缺少有效主機名稱。' };
-    }
-    return { valid: true, url: trimmed, hostLabel: parsed.host };
-  } catch {
-    return { valid: false, error: '橋接位址格式無效。' };
-  }
-}
-
-document.addEventListener('DOMContentLoaded', async () => {
-  // --- DOM Elements --------------------------------------------------------
-  const connectionStatus = document.getElementById('connectionStatus');
-  const statusText = document.getElementById('statusText');
-  const pageNotice = document.getElementById('pageNotice');
-  const pageNoticeText = document.getElementById('pageNoticeText');
-  const offlineBanner = document.getElementById('offlineBanner');
-  const reconnectBtn = document.getElementById('reconnectBtn');
-
-  const engineControl = document.getElementById('engineControl');
-  const segmentButtons = Array.from(engineControl.querySelectorAll('.segment-btn'));
-  const modelLabel = document.getElementById('modelLabel');
-  const modelBadge = document.getElementById('modelBadge');
-  const refreshModelsBtn = document.getElementById('refreshModelsBtn');
-  const modelControls = document.getElementById('modelControls');
-  const modelSelect = document.getElementById('modelSelect');
-  const effortSelect = document.getElementById('effortSelect');
-  const fastToggle = document.getElementById('fastToggle');
-  const cliUnavailableHint = document.getElementById('cliUnavailableHint');
-
-  const targetLanguageSelect = document.getElementById('targetLanguage');
-  const skipChineseCheckbox = document.getElementById('skipChinese');
-  const bilingualModeCheckbox = document.getElementById('bilingualMode');
-  const autoTranslateSiteCheckbox = document.getElementById('autoTranslateSite');
-
-  const progressCard = document.getElementById('progressCard');
-  const progressCount = document.getElementById('progressCount');
-  const progressBar = document.getElementById('progressBar');
-  const progressBarFill = document.getElementById('progressBarFill');
-  const progressSubtext = document.getElementById('progressSubtext');
-
-  const translateBtn = document.getElementById('translateBtn');
-  const translatingActions = document.getElementById('translatingActions');
-  const stopBtn = document.getElementById('stopBtn');
-  const restoreDuringBtn = document.getElementById('restoreDuringBtn');
-  const restoreBtn = document.getElementById('restoreBtn');
-
-  const bridgeUrlInput = document.getElementById('bridgeUrl');
-  const parallelRequestsInput = document.getElementById('parallelRequests');
-  const batchSizeInput = document.getElementById('batchSize');
-  const testConnectionBtn = document.getElementById('testConnection');
-  const exportCacheBtn = document.getElementById('exportCache');
-  const importCacheBtn = document.getElementById('importCache');
-  const importCacheFileInput = document.getElementById('importCacheFile');
-
-  const statusToast = document.getElementById('status');
-  const footerEndpoint = document.getElementById('footerEndpoint');
-
-  // --- State ---------------------------------------------------------------
-  let cliCatalog = cloneDefaultCatalog();
-  let activeEngine = DEFAULT_ENGINE;
-  let cliConfigs = defaultConfigsMap();
-  let bridgeState = 'checking'; // 'checking' | 'connected' | 'offline'
-  let activeTabId = null;
-  let currentHostname = null;
-  let pageSupported = true;
-  let pageState = {
-    isTranslating: false,
-    hasTranslations: false,
-    completedBatches: 0,
-    totalBatches: 0,
-    restoredCount: 0,
-    translatedCount: 0
+document.addEventListener('DOMContentLoaded',async()=>{
+  const C=BridgeContract;
+  const $=id=>document.getElementById(id);
+  const hide=(el,hidden)=>el.classList.toggle('hidden',!!hidden);
+  const segmentButtons=[...$('engineControl').querySelectorAll('[data-engine]')];
+  const modelSelect=$('modelSelect'), effortSelect=$('effortSelect'), fastToggle=$('fastToggle');
+  const bridgeUrl=$('bridgeUrl'), token=$('bridgeAuthToken'), apply=$('applyBridgeBtn');
+  const cacheEnabled=$('persistentCacheEnabled'), ttl=$('cacheRetentionDays');
+  const auto=$('autoTranslateSite'), scope=$('autoTranslateScope'), exclude=$('excludeCurrentOrigin');
+  const statusToast=$('status');
+  let statusToastTimer=null;
+  let profile=null, paired=false, health=null, cliConfigs={}, activeEngine=DEFAULT_ENGINE;
+  let activeTabId, documentId, origin='', pageState={state:'idle',revision:-1};
+  let loading=false, connected=false, dirty=false, sequence=0, settingsRevision=0;
+  let legacyAuto=false, broad=false, autoEnabled=false, excluded=false;
+  let saveQueue=Promise.resolve();
+  const ipc=async(action,params={})=>{
+    const response=await chrome.runtime.sendMessage({action,...params});
+    if (!response?.success) throw response || {};
+    return response;
   };
-  let statusToastTimer = null;
+  const tabMessage=(action,data={})=>chrome.tabs.sendMessage(activeTabId,{action,...data},{documentId});
+  const errors={
+    invalid_url:'請輸入本機 HTTP 或遠端 HTTPS 位址，移除帳密、查詢參數及片段。',
+    permission_required:'未獲此主機權限，請確認位址後再驗證。',
+    origin_denied:'嚴格模式拒絕連線，請將本擴充功能 ID 加入 Bridge 允許清單。',
+    origin_required:'請檢查嚴格模式的來源設定。',
+    authentication_required:'請在進階設定輸入有效配對 Token，再按「驗證並套用」。',
+    invalid_catalog:'模型清單格式有誤，請更新 Bridge 後重新偵測。',
+    invalid_model:'請重新偵測模型並選擇可用組合。',
+    invalid_fast:'請重新選擇模型的 Fast 設定。',
+    bridge_identity_mismatch:'橋接服務身份不符，請檢查位址。',
+    bridge_profile_revoked:'橋接或私隱設定已更改，請重新翻譯。',
+    rate_limit:'用量已達上限，請稍後再試。',
+    auth_error:'請先登入所選 CLI。',cli_not_found:'找不到所選 CLI，請檢查安裝。',
+    no_store_unsupported:'請更新 Bridge 以支援停用快取。',
+    prompt_too_large:'內容太長，已保留原文。',uncertain_job:'工作狀態未明，已停止以免重複提交。',
+    excluded_origin:'此來源已排除，請先在進階設定解除排除。'
+  };
+  const describe=(err,fallback)=>Object.hasOwn(errors,err?.errorCode)?errors[err.errorCode]:fallback;
 
-  // --- Load Saved Settings -------------------------------------------------
-  const stored = await chrome.storage.sync.get([
-    'bridgeUrl',
-    'cliEngine',
-    'cliConfigs',
-    'targetLanguage',
-    'skipChinese',
-    'bilingualMode',
-    'executionSettings',
-    'perfDefaultsVersion',
-    'autoTranslateSites'
-  ]);
-
-  activeEngine = ['gpt', 'agy', 'grok'].includes(stored.cliEngine)
-    ? stored.cliEngine
-    : DEFAULT_ENGINE;
-
-  for (const eng of ['gpt', 'agy', 'grok']) {
-    const def = DEFAULT_CLI_CATALOG[eng].default_config;
-    const saved = stored.cliConfigs && stored.cliConfigs[eng];
-    if (saved && typeof saved === 'object') {
-      cliConfigs[eng] = {
-        model: saved.model || def.model,
-        effort: typeof saved.effort === 'string' ? saved.effort : def.effort,
-        fast: eng === 'agy' ? false : typeof saved.fast === 'boolean' ? saved.fast : def.fast
-      };
-    }
+  function option(value,label) {
+    const el=document.createElement('option');
+    el.value=value;
+    el.textContent=label;
+    return el;
   }
-
-  bridgeUrlInput.value = stored.bridgeUrl || DEFAULT_BRIDGE_URL;
-  updateFooterEndpoint();
-
-  const rawExec = stored.executionSettings || {};
-  let execParallel = rawExec.parallelRequests;
-  let execBatch = rawExec.batchSize;
-  // One-time upgrade from v1 defaults (3, 25) -> v2 faster defaults (5, 40)
-  if ((stored.perfDefaultsVersion || 1) < PERF_DEFAULTS_VERSION) {
-    if (execParallel === 3 || execParallel === undefined) execParallel = DEFAULT_EXECUTION.parallelRequests;
-    if (execBatch === 25 || execBatch === undefined) execBatch = DEFAULT_EXECUTION.batchSize;
-    await chrome.storage.sync.set({
-      executionSettings: { parallelRequests: execParallel, batchSize: execBatch },
-      perfDefaultsVersion: PERF_DEFAULTS_VERSION
-    });
+  function chooseConfig(cli,preferred) {
+    const cfg=cli.base_models.some(m=>m.id===preferred?.model)?preferred:cli.default_config;
+    const policy=C.getVariantPolicy(cli,cfg.model,cfg.effort);
+    const effort=policy.valid?cfg.effort:policy.efforts[0];
+    if (effort===undefined) return {model:cfg.model,effort:'',fast:false};
+    const {model,fast}=C.normalizeConfig(cli,{...cfg,effort,fast:!!cfg.fast});
+    return {model,effort,fast};
   }
-  parallelRequestsInput.value = clampNumber(
-    execParallel,
-    MIN_PARALLEL_REQUESTS,
-    MAX_PARALLEL_REQUESTS,
-    DEFAULT_EXECUTION.parallelRequests
-  );
-  batchSizeInput.value = clampNumber(
-    execBatch,
-    MIN_BATCH_SIZE,
-    MAX_BATCH_SIZE,
-    DEFAULT_EXECUTION.batchSize
-  );
-
-  const savedLang = stored.targetLanguage || DEFAULT_TARGET_LANGUAGE;
-  const hasOption = Array.from(targetLanguageSelect.options).some((opt) => opt.value === savedLang);
-  targetLanguageSelect.value = hasOption ? savedLang : DEFAULT_TARGET_LANGUAGE;
-  skipChineseCheckbox.checked = stored.skipChinese !== undefined ? Boolean(stored.skipChinese) : true;
-  bilingualModeCheckbox.checked = Boolean(stored.bilingualMode);
-
-  renderSegmentedControl();
-  renderModelControls();
-
-  // --- Active Tab Check ----------------------------------------------------
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && tab.id) {
-    activeTabId = tab.id;
-  }
-
-  try {
-    if (tab && tab.url && (tab.url.startsWith('http://') || tab.url.startsWith('https://'))) {
-      currentHostname = new URL(tab.url).hostname;
-    }
-  } catch {
-    currentHostname = null;
-  }
-
-  if (currentHostname) {
-    autoTranslateSiteCheckbox.checked = (stored.autoTranslateSites || []).includes(currentHostname);
-  } else {
-    autoTranslateSiteCheckbox.disabled = true;
-  }
-
-  if (!tab || !tab.id || isUnsupportedUrl(tab.url)) {
-    pageSupported = false;
-    pageNoticeText.textContent = '此瀏覽器內部頁面無法翻譯，請切換到一般網站再試。';
-    pageNotice.classList.remove('hidden');
-  } else {
-    try {
-      const response = await sendMessageToTab(tab.id, { action: 'getTranslationStatus' });
-      if (response) {
-        applyPageState(response);
-      }
-    } catch {
-      // Content script might not be injected yet.
-    }
-  }
-
-  renderActionState();
-  renderHeaderStatus();
-
-  chrome.runtime.onMessage.addListener((message, sender) => {
-    if (!message || message.action !== 'translationProgress') return;
-    if (sender && sender.tab && activeTabId && sender.tab.id !== activeTabId) return;
-    applyPageState(message);
-  });
-
-  // --- UI Rendering Helpers ------------------------------------------------
-  function updateFooterEndpoint() {
-    const check = validateBridgeUrl(bridgeUrlInput.value);
-    const label = check.valid ? check.hostLabel : '127.0.0.1:8787';
-    footerEndpoint.textContent = `${label} · 本機唯讀代理`;
-  }
-
-  function renderSegmentedControl() {
-    segmentButtons.forEach((btn) => {
-      const eng = btn.dataset.engine;
-      const selected = eng === activeEngine;
-      btn.setAttribute('aria-checked', String(selected));
-      btn.tabIndex = selected ? 0 : -1;
-      const info = cliCatalog[eng];
-      const missing = bridgeState === 'connected' && info && info.available === false;
-      btn.classList.toggle('cli-missing', Boolean(missing));
-      btn.title = missing ? `${info.label} 未在本機找到` : `${info.label}（${info.subtitle}）`;
-    });
-  }
-
-  function currentModelInfo() {
-    const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
-    const models = Array.isArray(info.base_models) && info.base_models.length > 0
-      ? info.base_models
-      : DEFAULT_CLI_CATALOG[activeEngine].base_models;
-    return models.find((m) => m.id === cliConfigs[activeEngine].model) || null;
-  }
-
-  function updateModelBadge() {
-    const text = formatEffectivePreview(activeEngine, cliConfigs[activeEngine], currentModelInfo());
-    modelBadge.textContent = text;
-    modelBadge.title = text;
-  }
-
   function renderModelControls() {
-    const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
-    const cfg = cliConfigs[activeEngine];
-    const supportsFast = Boolean(info.supports_fast);
-
-    modelLabel.textContent = `模型（${info.subtitle}）`;
-
-    // Toggle 3-slot (GPT/Grok) vs 2-slot (AGY)
-    modelControls.classList.toggle('cols-3', supportsFast);
-    modelControls.classList.toggle('cols-2', !supportsFast);
-    fastToggle.classList.toggle('hidden', !supportsFast);
-
-    // Slot 1: Base Model dropdown
-    const baseModels = Array.isArray(info.base_models) && info.base_models.length > 0
-      ? info.base_models
-      : DEFAULT_CLI_CATALOG[activeEngine].base_models;
-
-    modelSelect.innerHTML = '';
-    baseModels.forEach((m) => {
-      const option = document.createElement('option');
-      option.value = m.id;
-      option.textContent = m.label || m.id;
-      modelSelect.appendChild(option);
-    });
-
-    const matchExists = baseModels.some((m) => m.id === cfg.model);
-    if (!matchExists) {
-      cfg.model = (info.default_config && info.default_config.model) || baseModels[0].id;
+    const engine=activeEngine;
+    const cli=health?.clis[engine];
+    const cfg=cliConfigs[engine] || DEFAULT_CLI_CATALOG[engine].default_config;
+    const policy=cli && C.getVariantPolicy(cli,cfg.model,cfg.effort);
+    const info=DEFAULT_CLI_CATALOG[engine];
+    for (const btn of segmentButtons) {
+      const key=btn.dataset.engine;
+      const selected=key===engine;
+      btn.setAttribute('aria-checked',String(selected));
+      btn.tabIndex=selected?0:-1;
+      btn.classList.toggle('cli-missing',connected && !health?.clis[key].available);
+      btn.title=DEFAULT_CLI_CATALOG[key].subtitle;
     }
-    modelSelect.value = cfg.model;
-
-    const modelInfo = baseModels.find((m) => m.id === cfg.model) || null;
-    const effortOptions = modelEffortOptions(modelInfo);
-
-    // Slot 2: Effort dropdown follows the selected base model
-    effortSelect.innerHTML = '';
-    if (effortOptions.length === 0) {
-      const option = document.createElement('option');
-      option.value = '';
-      option.textContent = '—';
-      effortSelect.appendChild(option);
-      effortSelect.value = '';
-      effortSelect.disabled = true;
-      cfg.effort = '';
-    } else {
-      effortOptions.forEach((choice) => {
-        const option = document.createElement('option');
-        option.value = choice.value;
-        option.textContent = choice.label;
-        effortSelect.appendChild(option);
-      });
-      const allowed = effortOptions.map((choice) => choice.value);
-      if (!allowed.includes(cfg.effort)) cfg.effort = allowed[0];
-      effortSelect.disabled = false;
-      effortSelect.value = cfg.effort;
-    }
-
-    // Slot 3: Fast toggle. Engines without Fast hide it; a model can still opt out.
-    const fastBlocked = supportsFast && modelInfo && modelInfo.supports_fast === false;
-    if (fastBlocked) {
-      fastToggle.disabled = true;
-      fastToggle.setAttribute('aria-checked', 'false');
-      fastToggle.title = '此模型不支援 Fast 模式';
-    } else {
-      fastToggle.disabled = false;
-      const fastOn = supportsFast ? Boolean(cfg.fast) : false;
-      if (!supportsFast) cfg.fast = false;
-      fastToggle.setAttribute('aria-checked', String(fastOn));
-      fastToggle.title = fastOn ? 'Fast 快速模式：已開啟（點擊關閉）' : 'Fast 快速模式：已關閉（點擊開啟）';
-    }
-
-    updateModelBadge();
-
-    if (bridgeState === 'connected' && info.available === false) {
-      cliUnavailableHint.textContent = `本機尚未偵測到 ${info.label}（${info.subtitle}）執行檔，請切換其他 CLI 或先安裝。`;
-      cliUnavailableHint.classList.remove('hidden');
-    } else {
-      cliUnavailableHint.classList.add('hidden');
-    }
-  }
-
-  function renderHeaderStatus() {
-    connectionStatus.className = 'status-pill';
-
-    if (pageState.isTranslating) {
-      const pct = pageState.totalBatches > 0
-        ? Math.min(100, Math.round((pageState.completedBatches / pageState.totalBatches) * 100))
-        : 0;
-      connectionStatus.classList.add('translating');
-      statusText.textContent = `翻譯中 ${pct}%`;
-      connectionStatus.title = `正在翻譯：已完成 ${pageState.completedBatches} / ${pageState.totalBatches} 批`;
-      return;
-    }
-
-    if (bridgeState === 'connected') {
-      connectionStatus.classList.add('connected');
-      statusText.textContent = '已連線';
-      connectionStatus.title = '已連上本機 CLI 橋接服務';
-    } else if (bridgeState === 'offline') {
-      connectionStatus.classList.add('error');
-      statusText.textContent = '未連線';
-      connectionStatus.title = '未能連上本機 CLI 橋接服務';
-    } else {
-      connectionStatus.classList.add('checking');
-      statusText.textContent = '連線中…';
-      connectionStatus.title = '正在檢查本機 CLI 橋接服務…';
-    }
-  }
-
-  function applyPageState(next) {
-    pageState = {
-      isTranslating: Boolean(next.isTranslating),
-      hasTranslations: Boolean(next.hasTranslations),
-      completedBatches: Number(next.completedBatches || 0),
-      totalBatches: Number(next.totalBatches || 0),
-      restoredCount: Number(next.restoredCount || 0),
-      translatedCount: Number(next.translatedCount || 0)
-    };
-    renderActionState();
-    renderHeaderStatus();
+    $('modelLabel').textContent='模型（'+info.subtitle+'）';
+    $('modelControls').className='model-controls '+(engine==='agy'?'cols-2':'cols-3');
+    const models=cli?.base_models || [{id:cfg.model,label:cfg.model}];
+    modelSelect.replaceChildren(...models.map(m=>option(m.id,m.label)));
+    modelSelect.value=cfg.model;
+    modelSelect.title=cfg.model;
+    modelSelect.disabled=!cli;
+    const efforts=policy?.efforts || [cfg.effort];
+    effortSelect.replaceChildren(...efforts.map(e=>option(e,EFFORT_LABELS[e] || '—')));
+    effortSelect.value=cfg.effort;
+    effortSelect.disabled=efforts.length<2;
+    hide(fastToggle,engine==='agy');
+    fastToggle.disabled=!policy?.canToggle;
+    fastToggle.setAttribute('aria-checked',String(cfg.fast));
+    fastToggle.title=policy?.canToggle?'切換 Fast 模式':cfg.fast?'此組合只支援 Fast':'此組合不支援 Fast';
+    const effective=policy?.valid?C.normalizeConfig(cli,cfg).effectiveModel:cfg.model;
+    const badge=$('modelBadge');
+    badge.textContent=engine==='gpt'?cfg.effort+(cfg.fast?' · Fast':''):effective.replace(/^cursor-/,'');
+    badge.title=effective;
+    const unavailable=$('cliUnavailableHint');
+    unavailable.textContent=!cli?.available?'未偵測到此 CLI，請切換引擎或檢查安裝。':'此模型組合不可用，請選擇其他模型。';
+    hide(unavailable,!connected || (cli?.available && policy?.valid));
   }
 
   function renderActionState() {
-    const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
-    const cliAvailable = bridgeState !== 'connected' || info.available !== false;
-
-    offlineBanner.classList.toggle('hidden', bridgeState !== 'offline');
-
-    if (pageState.isTranslating) {
-      const total = pageState.totalBatches;
-      const done = pageState.completedBatches;
-      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-
-      progressCard.classList.remove('hidden');
-      progressCount.textContent = total > 0 ? `${done} / ${total} 批` : '準備中…';
-      progressBarFill.style.width = `${pct}%`;
-      progressBar.setAttribute('aria-valuenow', String(pct));
-      progressSubtext.textContent = pageState.restoredCount > 0
-        ? `已從快取載入 ${pageState.restoredCount} 段，其餘段落即時替換顯示`
-        : '已完成段落會即時替換顯示';
-
-      translateBtn.classList.add('hidden');
-      restoreBtn.classList.add('hidden');
-      translatingActions.classList.remove('hidden');
-      return;
-    }
-
-    progressCard.classList.add('hidden');
-    translatingActions.classList.add('hidden');
-
-    if (pageState.hasTranslations) {
-      translateBtn.classList.add('hidden');
-      restoreBtn.classList.remove('hidden');
-      restoreBtn.disabled = !pageSupported;
-      return;
-    }
-
-    restoreBtn.classList.add('hidden');
-    translateBtn.classList.remove('hidden');
-
-    if (!pageSupported) {
-      translateBtn.disabled = true;
-      translateBtn.textContent = '此頁面無法翻譯';
-    } else if (bridgeState === 'offline') {
-      translateBtn.disabled = true;
-      translateBtn.textContent = '翻譯此網頁（請先連線）';
-    } else if (bridgeState === 'checking') {
-      translateBtn.disabled = true;
-      translateBtn.textContent = '連線檢查中…';
-    } else if (!cliAvailable) {
-      translateBtn.disabled = true;
-      translateBtn.textContent = `${info.label} 未安裝`;
-    } else {
-      translateBtn.disabled = false;
-      translateBtn.textContent = '翻譯此網頁';
+    const p=pageState, busy=p.isTranslating, watching=p.isWatching && !busy;
+    const cli=health?.clis[activeEngine], cfg=cliConfigs[activeEngine];
+    const unsupported=!cacheEnabled.checked && health && !health.capabilities.cache_no_store;
+    const enabled=documentId && !excluded && connected && !loading && !dirty && cli?.available && cfg &&
+      C.getVariantPolicy(cli,cfg.model,cfg.effort).valid && !unsupported;
+    const percent=p.totalBatches?Math.min(100,Math.round(100*p.completedBatches/p.totalBatches)):0;
+    $('connectionStatus').className='status-pill '+(busy?'translating':loading?'checking':connected?'connected':'error');
+    $('statusText').textContent=busy?'翻譯中 '+percent+'%':loading?'連線中…':connected?'已連線':'未連線';
+    hide($('offlineBanner'),connected || loading);
+    hide($('progressCard'),!busy);
+    $('progressTitle').textContent=p.state==='preparing'?'準備翻譯…':p.state==='translatingDynamic'?'正在翻譯新內容…':'正在翻譯網頁內容…';
+    $('progressCount').textContent=(p.completedBatches||0)+' / '+(p.totalBatches||0)+' 批';
+    $('progressBar').setAttribute('aria-valuenow',String(percent));
+    $('progressBarFill').style.width=percent+'%';
+    $('progressSubtext').textContent='快取 '+(p.restoredCount||0)+' 段 · 新譯 '+(p.translatedCount||0)+' 段';
+    $('watchingNotice').textContent=watching?((p.hasTranslations?'正在監聽新內容':'等待新內容')+
+      (p.failedCount?' · '+p.failedCount+' 段未能翻譯':'')):'';
+    hide($('translateBtn'),p.hasTranslations || busy || watching);
+    $('translateBtn').disabled=!enabled;
+    $('translateBtn').textContent=p.state==='failed'?'重新嘗試':'翻譯此網頁';
+    hide($('translatingActions'),!p.canStop);
+    $('translatingActions').classList.toggle('single-action',!busy);
+    $('stopBtn').textContent=watching?'停止監聽':'停止翻譯';
+    hide($('restoreDuringBtn'),!busy);
+    hide($('translatedActions'),busy || !p.hasTranslations);
+    $('retranslateBtn').disabled=!enabled;
+    const notice=!documentId?'此頁面無法翻譯，請開啟一般網頁或重新整理。':
+      excluded?errors.excluded_origin:unsupported?errors.no_store_unsupported:
+      dirty?'橋接設定尚未套用，請先驗證或重新開啟面板。':
+      p.state==='failed'?describe(p,'翻譯失敗，請檢查連線後重試。'):
+      p.errorCode==='bridge_profile_revoked'?errors.bridge_profile_revoked:
+      p.hasTranslations && health && !health.capabilities.cache_refresh?'舊版 Bridge 重新翻譯時仍可能使用記憶體快取。':'';
+    $('pageNoticeText').textContent=notice;
+    hide($('pageNotice'),!notice);
+    if (!p.canStop) $('activeSessionHint').textContent='';
+  }
+  function applyPageState(next,progress=false) {
+    if (!next || !Number.isInteger(next.revision) || next.revision<pageState.revision) return;
+    const resumed=pageState.state==='preparing' && next.resumedFrom===pageState.runId;
+    if (progress && !resumed && pageState.runId && next.state!=='idle' && next.state!=='preparing' &&
+        (pageState.runId!==next.runId || (pageState.sessionId && next.sessionId!==pageState.sessionId))) return;
+    if (next.runId!==pageState.runId) $('activeSessionHint').textContent='';
+    pageState=next;
+    renderActionState();
+  }
+  chrome.runtime.onMessage.addListener((msg,sender)=>{
+    if (msg?.action==='translationProgress' && sender.id===chrome.runtime.id && documentId &&
+        sender.tab?.id===activeTabId && sender.documentId===documentId) applyPageState(msg,true);
+  });
+  function renderConnection() {
+    const base=C.normalizeBridgeUrl(profile?.baseUrl);
+    $('footerEndpoint').textContent=base.valid?base.hostLabel+base.basePath+(base.isRemote?' · 遠端 Bridge':' · 本機 Bridge'):'尚未驗證橋接服務';
+    $('footerEndpoint').title=profile?.baseUrl || '';
+    $('pairingStatus').textContent=(paired?'本次瀏覽器工作階段已配對。':'')+
+      (health?.auth.mode==='strict'?'嚴格模式，請確認 Bridge 已允許本擴充功能 ID。':'');
+    $('forgetBridgeToken').disabled=!paired || loading;
+    const draft=C.normalizeBridgeUrl(bridgeUrl.value);
+    bridgeUrl.setAttribute('aria-invalid',String(!draft.valid));
+    $('remoteBridgeNotice').textContent=!draft.valid?errors.invalid_url:draft.isRemote?
+      '網頁文字將傳送至 '+draft.baseUrl+'。請確認你信任這個遠端服務。':'';
+    apply.disabled=loading || !draft.valid;
+    $('refreshModelsBtn').disabled=$('testConnection').disabled=$('reconnectBtn').disabled=loading;
+    $('refreshModelsBtn').classList.toggle('is-spinning',loading);
+    renderModelControls();
+    renderActionState();
+  }
+  function onEdit(event) {
+    sequence++;
+    dirty=true;
+    loading=false;
+    if (event.currentTarget===bridgeUrl) token.value='';
+    $('bridgeFeedback').textContent='';
+    ipc('discardBridgeDraft').catch(()=>{});
+    renderConnection();
+  }
+  function savePreferences(patch,nextRun=true) {
+    if (nextRun && pageState.canStop) $('activeSessionHint').textContent='新設定會於下一輪翻譯生效。';
+    const prefs=structuredClone(patch);
+    saveQueue=saveQueue.then(()=>chrome.storage.sync.set(prefs)).catch(()=>{
+      connected=false;
+      renderActionState();
+      showToast('無法儲存設定，請重新開啟面板。','error');
+    });
+    return saveQueue;
+  }
+  async function checkConnection({commit=false,refresh=false,feedback=false}={}) {
+    const seq=++sequence;
+    const candidate=C.normalizeBridgeUrl(bridgeUrl.value);
+    loading=true;
+    renderConnection();
+    try {
+      let result;
+      if (commit) {
+        C.ensure(candidate.valid,'invalid_url');
+        if (candidate.isRemote && !window.confirm('網頁文字將傳送至 '+candidate.baseUrl+'，再由該服務處理。確認信任並允許連線？'))
+          throw {errorCode:'permission_required'};
+        if (candidate.baseUrl.startsWith('https:')) {
+          const allowed=await chrome.permissions.request({origins:[candidate.permission]});
+          C.ensure(allowed,'permission_required');
+        }
+        if (seq!==sequence) return;
+        result=await ipc('probeBridgeCandidate',{url:candidate.baseUrl,remoteConfirmed:candidate.isRemote,token:token.value,refresh});
+      } else result=await ipc('checkBridgeHealth',{refresh});
+      if (seq!==sequence) return;
+      const validated=C.validateHealth(result.health);
+      if (commit) {
+        bridgeUrl.disabled=token.disabled=true;
+        const saved=await ipc('commitBridgeCandidate',{validationId:result.validationId});
+        if (seq!==sequence) return;
+        profile=saved.profile;
+        paired=saved.paired;
+        bridgeUrl.value=profile.baseUrl;
+        token.value='';
+        dirty=false;
+      }
+      const configs={};
+      for (const key of C.engines) configs[key]=chooseConfig(validated.clis[key],cliConfigs[key]);
+      const changed=JSON.stringify(configs)!==JSON.stringify(cliConfigs);
+      cliConfigs=configs;
+      health=validated;
+      connected=true;
+      $('bridgeFeedback').className='settings-note';
+      $('bridgeFeedback').textContent=commit?'已驗證並套用。':'';
+      if (changed) await savePreferences({cliConfigs},false);
+      if (feedback && seq===sequence) showToast(refresh?'已更新模型清單。':'已驗證現用連線。','success');
+    } catch(error) {
+      if (seq!==sequence) return;
+      if (!commit || !profile) connected=false;
+      const message=describe(error,'未能連接，請檢查橋接位址及服務。');
+      $('bridgeFeedback').className='settings-note error';
+      $('bridgeFeedback').textContent=message+(commit && profile?' 仍沿用 '+profile.baseUrl+'。':'');
+      $('offlineHelp').textContent=error?.errorCode==='offline' && !candidate.isRemote?
+        '請於 Terminal 執行 bridge/start.sh，再按重新連線。':message;
+      if (feedback || commit) showToast(message,'error');
+    } finally {
+      if (seq===sequence) {
+        loading=false;
+        token.disabled=bridgeUrl.disabled=false;
+        renderConnection();
+      }
     }
   }
 
@@ -569,175 +323,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  // --- Persistence ---------------------------------------------------------
-  async function saveSettings() {
-    const urlCheck = validateBridgeUrl(bridgeUrlInput.value);
-    if (!urlCheck.valid) {
-      bridgeUrlInput.setAttribute('aria-invalid', 'true');
-      showToast(urlCheck.error, 'error');
-      return false;
-    }
-    bridgeUrlInput.removeAttribute('aria-invalid');
-    bridgeUrlInput.value = urlCheck.url;
-    updateFooterEndpoint();
-
-    const parallelRequests = clampNumber(
-      parallelRequestsInput.value,
-      MIN_PARALLEL_REQUESTS,
-      MAX_PARALLEL_REQUESTS,
-      DEFAULT_EXECUTION.parallelRequests
-    );
-    const batchSize = clampNumber(
-      batchSizeInput.value,
-      MIN_BATCH_SIZE,
-      MAX_BATCH_SIZE,
-      DEFAULT_EXECUTION.batchSize
-    );
-    parallelRequestsInput.value = parallelRequests;
-    batchSizeInput.value = batchSize;
-
-    const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
-    const modelId = modelSelect.value || cliConfigs[activeEngine].model;
-    const modelInfo = currentModelInfo();
-    const standalone = isStandaloneModel(modelInfo);
-    const fastBlocked = Boolean(info.supports_fast) && modelInfo && modelInfo.supports_fast === false;
-    const currentCfg = {
-      model: modelId,
-      effort: standalone ? '' : (effortSelect.value || 'low'),
-      fast: info.supports_fast && !fastBlocked ? Boolean(cliConfigs[activeEngine].fast) : false
-    };
-    cliConfigs[activeEngine] = currentCfg;
-
-    await chrome.storage.sync.set({
-      bridgeUrl: urlCheck.url,
-      cliEngine: activeEngine,
-      cliConfigs: JSON.parse(JSON.stringify(cliConfigs)),
-      targetLanguage: targetLanguageSelect.value,
-      skipChinese: skipChineseCheckbox.checked,
-      bilingualMode: bilingualModeCheckbox.checked,
-      executionSettings: {
-        parallelRequests,
-        batchSize
-      },
-      perfDefaultsVersion: PERF_DEFAULTS_VERSION
-    });
-    return true;
-  }
-
-  // --- Bridge Health & Models Check ----------------------------------------
-  function formatRefreshSummary() {
-    const labels = { gpt: 'GPT', agy: 'AGY', grok: 'Grok' };
-    const parts = ['gpt', 'agy', 'grok'].map((engine) => {
-      const models = cliCatalog[engine] && cliCatalog[engine].base_models;
-      const count = Array.isArray(models) ? models.length : 0;
-      return `${labels[engine]} (${count})`;
-    });
-    return `已更新模型清單：${parts.join(' / ')}`;
-  }
-
-  async function checkConnection(showFeedback = false, options = {}) {
-    const refresh = Boolean(options && options.refresh);
-    const urlCheck = validateBridgeUrl(bridgeUrlInput.value);
-    if (!urlCheck.valid) {
-      bridgeState = 'offline';
-      renderHeaderStatus();
-      renderActionState();
-      if (showFeedback) showToast(urlCheck.error, 'error');
-      return false;
-    }
-
-    bridgeState = 'checking';
-    reconnectBtn.disabled = true;
-    testConnectionBtn.disabled = true;
-    refreshModelsBtn.disabled = true;
-    refreshModelsBtn.classList.add('is-spinning');
-    renderHeaderStatus();
-    renderActionState();
-
-    try {
-      const response = await chrome.runtime.sendMessage({
-        action: 'checkBridgeHealth',
-        bridgeUrl: urlCheck.url,
-        refresh
-      });
-
-      if (!response || !response.success) {
-        throw new Error((response && response.error) || '無法連線至本機橋接服務');
-      }
-
-      const nextCatalog = cloneDefaultCatalog();
-      const liveClis = (response.health && response.health.clis) || {};
-
-      for (const eng of ['gpt', 'agy', 'grok']) {
-        const live = liveClis[eng];
-        if (live) {
-          nextCatalog[eng].available = Boolean(live.available);
-          if (typeof live.supports_fast === 'boolean') {
-            nextCatalog[eng].supports_fast = live.supports_fast;
-          }
-          if (Array.isArray(live.efforts)) {
-            nextCatalog[eng].efforts = live.efforts;
-          }
-          if (Array.isArray(live.base_models) && live.base_models.length > 0) {
-            nextCatalog[eng].base_models = live.base_models;
-          }
-          if (live.default_config && typeof live.default_config === 'object') {
-            nextCatalog[eng].default_config = live.default_config;
-          }
-          if (typeof live.model_source === 'string') {
-            nextCatalog[eng].model_source = live.model_source;
-          }
-          if ('models_updated_at' in live) {
-            nextCatalog[eng].models_updated_at = live.models_updated_at;
-          }
-        }
-      }
-
-      cliCatalog = nextCatalog;
-      bridgeState = 'connected';
-      renderSegmentedControl();
-      renderModelControls();
-      renderHeaderStatus();
-      renderActionState();
-
-      if (showFeedback) {
-        if (refresh) {
-          showToast(formatRefreshSummary(), 'success');
-        } else {
-          const availableNames = ['gpt', 'agy', 'grok']
-            .filter((k) => cliCatalog[k].available)
-            .map((k) => cliCatalog[k].label);
-          showToast(`已連線，可用引擎：${availableNames.join(' / ') || '無'}`, 'success');
-        }
-      }
-      return true;
-    } catch (error) {
-      bridgeState = 'offline';
-      renderSegmentedControl();
-      renderModelControls();
-      renderHeaderStatus();
-      renderActionState();
-      if (showFeedback) {
-        showToast(`連線失敗：${(error && error.message) || '請確認已啟動 bridge/start.sh'}`, 'error');
-      }
-      return false;
-    } finally {
-      reconnectBtn.disabled = false;
-      testConnectionBtn.disabled = false;
-      refreshModelsBtn.disabled = false;
-      refreshModelsBtn.classList.remove('is-spinning');
-    }
-  }
-
-  // --- Event Listeners -----------------------------------------------------
-  async function selectEngine(engineId) {
-    if (!['gpt', 'agy', 'grok'].includes(engineId) || engineId === activeEngine) return;
-    activeEngine = engineId;
-    renderSegmentedControl();
-    renderModelControls();
-    renderActionState();
-    await saveSettings();
-  }
 
   segmentButtons.forEach((btn, idx) => {
     btn.addEventListener('click', () => selectEngine(btn.dataset.engine));
@@ -756,214 +341,225 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  modelSelect.addEventListener('change', async () => {
-    cliConfigs[activeEngine].model = modelSelect.value;
+  function selectEngine(key) {
+    if (key===activeEngine) return;
+    activeEngine=key;
     renderModelControls();
-    await saveSettings();
-  });
-
-  effortSelect.addEventListener('change', async () => {
-    cliConfigs[activeEngine].effort = effortSelect.value;
-    updateModelBadge();
-    await saveSettings();
-  });
-
-  fastToggle.addEventListener('click', async () => {
-    const info = cliCatalog[activeEngine] || DEFAULT_CLI_CATALOG[activeEngine];
-    const modelInfo = currentModelInfo();
-    if (!info.supports_fast || fastToggle.disabled || (modelInfo && modelInfo.supports_fast === false)) return;
-    const nextFast = !cliConfigs[activeEngine].fast;
-    cliConfigs[activeEngine].fast = nextFast;
-    fastToggle.setAttribute('aria-checked', String(nextFast));
-    fastToggle.title = nextFast
-      ? 'Fast 快速模式：已開啟（點擊關閉）'
-      : 'Fast 快速模式：已關閉（點擊開啟）';
-    updateModelBadge();
-    await saveSettings();
-  });
-
-  targetLanguageSelect.addEventListener('change', saveSettings);
-  skipChineseCheckbox.addEventListener('change', saveSettings);
-
-  bilingualModeCheckbox.addEventListener('change', async () => {
-    await saveSettings();
-    if (activeTabId && pageSupported) {
-      sendMessageToTab(activeTabId, {
-        action: 'setBilingualMode',
-        bilingualMode: bilingualModeCheckbox.checked
-      }).catch(() => {});
-    }
-  });
-
-  bridgeUrlInput.addEventListener('change', async () => {
-    if (await saveSettings()) {
-      await checkConnection(false);
-    }
-  });
-
-  parallelRequestsInput.addEventListener('change', saveSettings);
-  batchSizeInput.addEventListener('change', saveSettings);
-
-  autoTranslateSiteCheckbox.addEventListener('change', async () => {
-    if (!currentHostname) return;
-    const { autoTranslateSites } = await chrome.storage.sync.get(['autoTranslateSites']);
-    const sites = new Set(autoTranslateSites || []);
-    if (autoTranslateSiteCheckbox.checked) {
-      sites.add(currentHostname);
-    } else {
-      sites.delete(currentHostname);
-    }
-    await chrome.storage.sync.set({ autoTranslateSites: [...sites] });
-    showToast(
-      autoTranslateSiteCheckbox.checked
-        ? `已開啟 ${currentHostname} 自動翻譯`
-        : `已關閉 ${currentHostname} 自動翻譯`,
-      'success'
-    );
-  });
-
-  refreshModelsBtn.addEventListener('click', () => checkConnection(true, { refresh: true }));
-  reconnectBtn.addEventListener('click', () => checkConnection(true, { refresh: true }));
-  testConnectionBtn.addEventListener('click', async () => {
-    if (await saveSettings()) {
-      await checkConnection(true, { refresh: true });
-    }
-  });
-
-  // --- Translate / Stop / Restore Actions ----------------------------------
-  async function ensureContentScriptAndSend(tabId, payload) {
+    renderActionState();
+    return savePreferences({cliEngine:key});
+  }
+  function changeConfig(patch) {
+    const cli=health?.clis[activeEngine];
+    if (!cli) return;
+    cliConfigs[activeEngine]=chooseConfig(cli,{...cliConfigs[activeEngine],...patch});
+    renderModelControls();
+    renderActionState();
+    return savePreferences({cliConfigs});
+  }
+  function saveExecutionPreferences() {
+    const clamp=(el,max,fallback)=>el.value=String(Math.min(max,Math.max(1,parseInt(el.value,10)||fallback)));
+    const parallelRequests=Number(clamp($('parallelRequests'),10,5));
+    const batchSize=Number(clamp($('batchSize'),80,40));
+    return savePreferences({executionSettings:{parallelRequests,batchSize}});
+  }
+  async function operation(action) {
     try {
-      return await sendMessageToTab(tabId, payload);
+      await saveQueue;
+      if (['startTranslation','retranslatePage'].includes(action) && (!connected || dirty || loading || excluded)) return;
+      applyPageState(await tabMessage(action));
+    } catch { showToast('無法連接此分頁，請重新整理網頁。','error'); }
+  }
+  function renderPolicy() {
+    auto.checked=autoEnabled;
+    auto.disabled=scope.disabled=!origin || excluded;
+    scope.value=broad?'host':'origin';
+    exclude.disabled=$('clearOriginCache').disabled=!origin;
+    exclude.checked=excluded;
+    $('legacyAutoNotice').textContent=legacyAuto?'舊版自動翻譯設定需要重新確認，請重新勾選。':'';
+    ttl.disabled=$('importCache').disabled=!cacheEnabled.checked;
+    $('claimLegacy').disabled=!origin || excluded || !profile || !cacheEnabled.checked;
+    renderActionState();
+  }
+  async function updatePolicy(change) {
+    let confirmed=false;
+    if (change.auto && scope.value==='host') {
+      confirmed=window.confirm('允許 '+new URL(origin).hostname+' 所有 HTTP、HTTPS 及連接埠自動翻譯？不包括其他子網域。');
+      if (!confirmed) return renderPolicy();
+    }
+    try {
+      const result=await ipc('updateOriginPolicy',{origin,...change,scope:scope.value,confirmed});
+      autoEnabled=result.auto;
+      excluded=result.excluded;
+      broad=result.broad;
+      legacyAuto=result.legacyAuto;
+    } catch { showToast('無法更新網站設定，請重試。','error'); }
+    renderPolicy();
+  }
+  async function savePrivacy() {
+    const seq=++settingsRevision;
+    ttl.disabled=!cacheEnabled.checked;
+    try {
+      await ipc('savePrivacySettings',{persistentCacheEnabled:cacheEnabled.checked,cacheRetentionDays:Number(ttl.value)});
+      if (seq===settingsRevision) renderPolicy();
     } catch {
-      const injected = await chrome.runtime.sendMessage({
-        action: 'injectContentScript',
-        tabId
-      });
-      if (!injected || !injected.success) {
-        throw new Error((injected && injected.error) || '請重新整理網頁後再試。');
+      if (seq!==settingsRevision) return;
+      connected=false;
+      renderActionState();
+      showToast('私隱設定未能儲存，請重新開啟面板。','error');
+    }
+  }
+  async function clearCache(scope) {
+    const range={all:'全部網站的新版',origin:origin+' 的',legacy:'全部舊版'}[scope];
+    if (!window.confirm('清除'+range+'擴充功能快取？此操作無法復原。')) return;
+    try {
+      const r=await ipc('clearTranslationCache',{origin,scope,confirmed:true});
+      if (scope==='legacy') hide($('legacyCacheControls'),true);
+      showToast('已清除 '+r.clearedCount+' 條快取。','success');
+    } catch { showToast('未能清除快取，請重試。','error'); }
+  }
+  async function exportCache(legacy=false) {
+    if (!window.confirm('匯出檔案包含完整網頁原文及譯文，可能含有私人內容。請勿隨意分享。確認匯出？')) return;
+    try {
+      const {payload}=await ipc('exportCachedTranslations',{confirmed:true,legacy});
+      const url=URL.createObjectURL(new Blob([JSON.stringify(payload)],{type:'application/json'}));
+      try {
+        const link=document.createElement('a');
+        link.href=url;
+        link.download='ai-translator-cache-'+new Date().toISOString().slice(0,10)+'.json';
+        link.click();
+      } finally { URL.revokeObjectURL(url); }
+    } catch { showToast('匯出失敗，請重試。','error'); }
+  }
+  async function importCache(file,claimLegacy=false) {
+    try {
+      if (!claimLegacy && (!file || file.size>10*1024*1024)) throw new Error();
+      const payload=claimLegacy?undefined:JSON.parse(await file.text());
+      const legacy=claimLegacy || payload?.version===1;
+      if (legacy && (!profile || !origin || excluded)) return showToast('請先驗證橋接服務並開啟未排除的網站。','error');
+      if (legacy && !window.confirm('舊快取沒有來源記錄。確認將全部舊譯文歸屬至 '+origin+' 及 '+profile.baseUrl+'？')) return;
+      const r=await ipc('importCachedTranslations',{payload,claimLegacy,confirmed:legacy,origin});
+      const summary=r.added || r.updated?'新增 '+r.added+' 條，更新 '+r.updated+' 條':'沒有新增或更新快取';
+      showToast(summary+'，略過 '+r.skipped+' 條，因容量限制未保留 '+r.evicted+' 條，移除原有 '+r.existingEvicted+
+        ' 條，目前共 '+r.retainedTotal+' 條。','success');
+    } catch { showToast('匯入失敗，請使用不超過 10 MiB 的有效快取檔。','error'); }
+  }
+
+  async function connectDocument(tab) {
+    try {
+      const [target]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>location.origin});
+      if (!target?.documentId || (target.result && target.result!==origin)) return;
+      documentId=target.documentId;
+      let status;
+      try { status=await tabMessage('getTranslationStatus'); }
+      catch {
+        const target={tabId:tab.id,documentIds:[documentId]};
+        await chrome.scripting.insertCSS({target,files:['content.css']});
+        await chrome.scripting.executeScript({target,files:['content.js']});
+        status=await tabMessage('getTranslationStatus');
       }
-      return sendMessageToTab(tabId, payload);
-    }
+      applyPageState(status);
+    } catch { documentId=null; }
   }
-
-  translateBtn.addEventListener('click', async () => {
-    if (!pageSupported || !activeTabId) return;
-    if (!(await saveSettings())) return;
-
-    try {
-      const response = await ensureContentScriptAndSend(activeTabId, {
-        action: 'startTranslation',
-        targetLanguage: targetLanguageSelect.value,
-        skipChinese: skipChineseCheckbox.checked,
-        bilingualMode: bilingualModeCheckbox.checked
-      });
-      applyPageState({
-        isTranslating: response ? response.isTranslating : true,
-        hasTranslations: response ? response.hasTranslations : false,
-        completedBatches: response ? response.completedBatches : 0,
-        totalBatches: response ? response.totalBatches : 0,
-        restoredCount: response ? response.restoredCount : 0,
-        translatedCount: response ? response.translatedCount : 0
-      });
-    } catch (error) {
-      showToast((error && error.message) || '無法連線到此頁面，請重新整理網頁後再試。', 'error');
-    }
-  });
-
-  stopBtn.addEventListener('click', async () => {
-    if (!activeTabId) return;
-    try {
-      const response = await sendMessageToTab(activeTabId, { action: 'stopTranslation' });
-      applyPageState(response || { isTranslating: false, hasTranslations: true });
-      showToast('已停止剩餘翻譯，已翻內容保留於頁面。');
-    } catch (error) {
-      showToast((error && error.message) || '停止翻譯失敗。', 'error');
-    }
-  });
-
-  async function handleRestore() {
-    if (!activeTabId) return;
-    try {
-      const response = await sendMessageToTab(activeTabId, { action: 'restoreTranslation' });
-      applyPageState(response || { isTranslating: false, hasTranslations: false });
-      showToast('已還原網頁原文。', 'success');
-    } catch (error) {
-      showToast((error && error.message) || '還原原文失敗，請重新整理網頁。', 'error');
-    }
-  }
-
-  restoreBtn.addEventListener('click', handleRestore);
-  restoreDuringBtn.addEventListener('click', handleRestore);
-
-  // --- Cache Export / Import -----------------------------------------------
-  function mergeCache(existing, imported) {
-    const merged = { ...existing };
-    for (const [key, entry] of Object.entries(imported || {})) {
-      if (!entry || typeof entry !== 'object') continue;
-      if (!merged[key] || (entry.ts || 0) > (merged[key].ts || 0)) {
-        merged[key] = entry;
+  $('translateBtn').disabled=true;
+  try {
+    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+    if (tab?.url && /^https?:\/\//.test(tab.url)) {
+      const url=new URL(tab.url);
+      if (!['chrome.google.com','chromewebstore.google.com'].includes(url.hostname)) {
+        activeTabId=tab.id;
+        origin=url.origin;
       }
     }
-    return merged;
+    const data=await ipc('getPopupSettings',{origin});
+    const prefs=data.prefs;
+    activeEngine=C.engines.includes(prefs.cliEngine)?prefs.cliEngine:DEFAULT_ENGINE;
+    cliConfigs={...defaultConfigsMap(),...prefs.cliConfigs};
+    profile=data.profile;
+    paired=data.paired;
+    bridgeUrl.value=profile?.baseUrl || data.candidateUrl || DEFAULT_BRIDGE_URL;
+    $('targetLanguage').value=prefs.targetLanguage || DEFAULT_TARGET_LANGUAGE;
+    $('skipChinese').checked=prefs.skipChinese!==false;
+    $('bilingualMode').checked=!!prefs.bilingualMode;
+    $('parallelRequests').value=prefs.executionSettings.parallelRequests;
+    $('batchSize').value=prefs.executionSettings.batchSize;
+    $('currentOrigin').textContent=origin || '未開啟支援的網頁';
+    cacheEnabled.checked=data.privacy.persistentCacheEnabled;
+    ttl.value=String(data.privacy.cacheRetentionDays);
+    excluded=!!data.excluded;
+    broad=!!data.broad;
+    autoEnabled=!!data.auto;
+    legacyAuto=!!data.legacyAuto;
+    hide($('legacyCacheControls'),!data.legacyCount);
+    $('legacyCacheNotice').textContent='另有 '+(data.legacyCount || 0)+' 條舊版快取，尚未自動套用。';
+    dirty=!profile && !!data.legacyPending;
+    renderPolicy();
+    if (origin) await connectDocument(tab);
+  } catch {
+    $('statusText').textContent='未連線';
+    return showToast('無法載入設定，請重新開啟面板。','error');
   }
-
-  exportCacheBtn.addEventListener('click', async () => {
-    const localStored = await chrome.storage.local.get(['translationCache']);
-    const translationCache = localStored.translationCache || {};
-    const entryCount = Object.keys(translationCache).length;
-
-    const payload = {
-      format: CACHE_EXPORT_FORMAT,
-      version: CACHE_EXPORT_VERSION,
-      exportedAt: new Date().toISOString(),
-      translationCache
-    };
-
-    const url = URL.createObjectURL(new Blob([JSON.stringify(payload)], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `ai-translator-cache-${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-
-    showToast(`已匯出快取（共 ${entryCount} 條）`, 'success');
-  });
-
-  importCacheBtn.addEventListener('click', () => importCacheFileInput.click());
-
-  importCacheFileInput.addEventListener('change', async () => {
-    const file = importCacheFileInput.files[0];
-    importCacheFileInput.value = '';
-    if (!file) return;
-
+  bridgeUrl.addEventListener('input',onEdit);
+  token.addEventListener('input',onEdit);
+  apply.addEventListener('click',()=>checkConnection({commit:true}));
+  $('forgetBridgeToken').addEventListener('click',async()=>{
     try {
-      const payload = JSON.parse(await file.text());
-      if (payload.format !== CACHE_EXPORT_FORMAT || typeof payload.translationCache !== 'object') {
-        throw new Error('檔案格式不符');
-      }
-
-      const localStored = await chrome.storage.local.get(['translationCache']);
-      const mergedTranslations = mergeCache(localStored.translationCache || {}, payload.translationCache);
-      await chrome.storage.local.set({ translationCache: mergedTranslations });
-
-      const entryCount = Object.keys(mergedTranslations).length;
-      showToast(`已匯入快取（共 ${entryCount} 條）`, 'success');
-    } catch (error) {
-      showToast(`匯入失敗：${(error && error.message) || '未知錯誤'}`, 'error');
-    }
+      await ipc('forgetBridgeToken');
+      paired=false;
+      token.value='';
+      connected=false;
+      await checkConnection();
+    } catch { showToast('未能解除配對，請重試。','error'); }
   });
-
-  function sendMessageToTab(tabId, message) {
-    return new Promise((resolve, reject) => {
-      chrome.tabs.sendMessage(tabId, message, (response) => {
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-        } else {
-          resolve(response);
-        }
-      });
-    });
+  const reconnect=refresh=>{
+    if (!profile && (dirty || !bridgeUrl.value.startsWith('http://'))) {
+      $('advancedSettings').open=true;
+      return showToast('請先驗證並套用橋接位址。');
+    }
+    return checkConnection({refresh,commit:!profile,feedback:true});
+  };
+  $('reconnectBtn').addEventListener('click',()=>reconnect(false));
+  $('testConnection').addEventListener('click',()=>reconnect(false));
+  $('refreshModelsBtn').addEventListener('click',()=>reconnect(true));
+  modelSelect.addEventListener('change',()=>changeConfig({model:modelSelect.value}));
+  effortSelect.addEventListener('change',()=>changeConfig({effort:effortSelect.value}));
+  fastToggle.addEventListener('click',()=>changeConfig({fast:!cliConfigs[activeEngine].fast}));
+  $('targetLanguage').addEventListener('change',()=>savePreferences({targetLanguage:$('targetLanguage').value}));
+  $('skipChinese').addEventListener('change',()=>savePreferences({skipChinese:$('skipChinese').checked}));
+  $('bilingualMode').addEventListener('change',async()=>{
+    const bilingualMode=$('bilingualMode').checked;
+    await savePreferences({bilingualMode},false);
+    if (documentId) tabMessage('setBilingualMode',{bilingualMode}).catch(()=>{});
+  });
+  $('parallelRequests').addEventListener('change',saveExecutionPreferences);
+  $('batchSize').addEventListener('change',saveExecutionPreferences);
+  $('translateBtn').addEventListener('click',()=>operation('startTranslation'));
+  $('retranslateBtn').addEventListener('click',()=>operation('retranslatePage'));
+  $('stopBtn').addEventListener('click',()=>operation('stopTranslation'));
+  for (const btn of [$('restoreBtn'),$('restoreDuringBtn')]) btn.addEventListener('click',()=>operation('restoreTranslation'));
+  cacheEnabled.addEventListener('change',savePrivacy);
+  ttl.addEventListener('change',savePrivacy);
+  auto.addEventListener('change',()=>updatePolicy({auto:auto.checked}));
+  scope.addEventListener('change',()=>{if (auto.checked) return updatePolicy({auto:true});});
+  exclude.addEventListener('change',()=>updatePolicy({excluded:exclude.checked}));
+  $('clearOriginCache').addEventListener('click',()=>clearCache('origin'));
+  $('clearAllCache').addEventListener('click',()=>clearCache('all'));
+  $('clearLegacy').addEventListener('click',()=>clearCache('legacy'));
+  $('exportCache').addEventListener('click',()=>exportCache());
+  $('exportLegacy').addEventListener('click',()=>exportCache(true));
+  $('claimLegacy').addEventListener('click',()=>importCache(null,true));
+  const fileInput=$('importCacheFile');
+  $('importCache').addEventListener('click',()=>fileInput.click());
+  fileInput.addEventListener('change',()=>{
+    const file=fileInput.files[0];
+    fileInput.value='';
+    if (file) return importCache(file);
+  });
+  if (profile) await checkConnection();
+  else if (!dirty && bridgeUrl.value.startsWith('http://') && C.normalizeBridgeUrl(bridgeUrl.value).isLoopback) {
+    await checkConnection({commit:true});
+  } else {
+    dirty=true;
+    $('offlineHelp').textContent='請在進階設定確認橋接位址，按「驗證並套用」。';
+    renderConnection();
   }
-
-  await checkConnection(false, { refresh: false });
 });
