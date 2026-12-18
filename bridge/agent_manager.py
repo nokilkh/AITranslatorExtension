@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
+import ipaddress
 import os
 from pathlib import Path
 import plistlib
@@ -25,6 +26,10 @@ else:
 
 SERVER = Path(__file__).resolve().with_name("server.py")
 LAUNCHCTL = "/bin/launchctl"
+# A scheduled spawn can advance to spawning or xpcproxy between two reads.
+STARTING_STATES = {"spawn scheduled", "spawning", "xpcproxy"}
+TRANSIENT_STATES = STARTING_STATES | {"removing"}
+SERVICE_STATES = TRANSIENT_STATES | {"running", "not running", "waiting", "exited"}
 SETTINGS_KEYS = {"BRIDGE_" + key.upper() for key in SETTINGS} | {
     "BRIDGE_HOST", "BRIDGE_PORT", "BRIDGE_ALLOWED_ORIGINS", "BRIDGE_DEFAULT_ENGINE",
     "BRIDGE_SANDBOX_DIR", "BRIDGE_GPT_DEFAULT_MODEL", "BRIDGE_AGY_DEFAULT_MODEL",
@@ -81,25 +86,49 @@ def verify_python(path, allow_missing=False):
     successful(str(real), "-I", "-S", "-c", "import sys;sys.exit(sys.version_info<(3,10))")
 
 
+def _lsof_number(field, tag):
+    require(field.startswith(tag) and re.fullmatch(r"0|[1-9][0-9]{0,9}", field[1:]))
+    value = int(field[1:])
+    require(value <= 0x7fffffff)  # macOS PIDs and file descriptors are signed 32-bit integers.
+    return value
+
+
+def _listener_host(field, port):
+    host, _, number = field[1:].rpartition(":")
+    require(field.startswith("n") and number == str(port))
+    if host == "*":
+        return host
+    try:
+        if host.startswith("[") and host.endswith("]"):
+            return str(ipaddress.IPv6Address(host[1:-1]))
+        return str(ipaddress.IPv4Address(host))
+    except ValueError:
+        raise ManagementError() from None
+
+
 def listeners(config, deadline=None):
+    # Request f explicitly even on lsof versions that include it by default.
     proc = command("/usr/sbin/lsof", "-nP", "-a", f"-iTCP:{config.port}", "-sTCP:LISTEN",
-                   "-Fpn", deadline=deadline)
+                   "-Fpfn", deadline=deadline)
     if proc.returncode == 1 and not proc.stdout and not proc.stderr:
         return set()
-    require(proc.returncode == 0 and not proc.stderr)
+    require(proc.returncode == 0 and not proc.stderr and proc.stdout.endswith("\n"))
+    # Each process has one or more complete (descriptor, name) pairs.
+    fields = iter(proc.stdout[:-1].split("\n"))
     pid = None
+    seen = set()
     found = set()
-    for line in proc.stdout.splitlines():
-        if line.startswith("p") and line[1:].isdigit():
-            pid = int(line[1:])
-        elif line.startswith("n"):
-            require(pid and line.endswith(":" + str(config.port)))
-            host = line[1:].rsplit(":", 1)[0].strip("[]")
-            if host in (config.host, "*", "0.0.0.0", "::"):
-                found.add(pid)
-        else:
-            raise ManagementError()
-    require(pid and "\nn" in proc.stdout)
+    for field in fields:
+        if field.startswith("p"):
+            pid = _lsof_number(field, "p")
+            field = next(fields, "")
+        require(pid is not None and pid > 0)
+        fd = _lsof_number(field, "f")
+        require((pid, fd) not in seen)
+        seen.add((pid, fd))
+        host = _listener_host(next(fields, ""), config.port)
+        if host in (config.host, "*", "0.0.0.0", "::"):
+            found.add(pid)
     return found
 
 
@@ -162,13 +191,13 @@ class Manager:
         paths = [str(Path(py).parent), str(self.home / ".local/bin"),
                  str(self.home / "Library/Application Support/Antigravity/bin"),
                  "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin",
-                 *self.env.get("PATH", "").split(":"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+                 "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         env = {key: self.env[key] for key in SETTINGS_KEYS if key in self.env}
         env.update(HOME=str(self.home), LANG=self.env.get("LANG") or "en_US.UTF-8",
                    PYTHONUNBUFFERED="1", PATH=":".join(dict.fromkeys(x for x in paths if x.startswith("/"))),
                    BRIDGE_HOST=cfg.host, BRIDGE_PORT=str(cfg.port), AI_TRANSLATOR_MANAGED="1",
-                   AI_TRANSLATOR_PLIST_VERSION="2", AI_TRANSLATOR_LABEL=self.label)
-        return plistlib.dumps(dict(Label=self.label, ProgramArguments=[py, str(SERVER)],
+                   AI_TRANSLATOR_PLIST_VERSION="3", AI_TRANSLATOR_LABEL=self.label)
+        return plistlib.dumps(dict(Label=self.label, ProgramArguments=[py, "-E", "-s", str(SERVER)],
                                    EnvironmentVariables=env, WorkingDirectory=tempfile.gettempdir(),
                                    RunAtLoad=True, KeepAlive=True, ThrottleInterval=5,
                                    StandardOutPath="/dev/null", StandardErrorPath="/dev/null"))
@@ -188,19 +217,22 @@ class Manager:
                     and data["KeepAlive"] is True and data["ThrottleInterval"] == 5)
             require(Path(data["WorkingDirectory"]).resolve(strict=True) == Path(tempfile.gettempdir()).resolve())
             args = data["ProgramArguments"]
-            require(isinstance(args, list) and len(args) == 2 and all(isinstance(v, str) for v in args))
-            require(Path(args[1]).is_absolute() and Path(args[1]).resolve(strict=True) == SERVER)
+            require(isinstance(args, list) and len(args) >= 2 and all(isinstance(v, str) for v in args))
+            require(args[-1] == str(SERVER))
             env = data["EnvironmentVariables"]
             require(isinstance(env, dict) and all(isinstance(v, str) for v in env.values()))
             require(BASE_KEYS <= env.keys() and env["HOME"] == str(self.home) and
                     env["PYTHONUNBUFFERED"] == "1" and all(p.startswith("/") for p in env["PATH"].split(":")))
             if env.keys() & VERSION_KEYS:
                 require(env.keys() <= BASE_KEYS | SETTINGS_KEYS | VERSION_KEYS)
-                require(env.get("AI_TRANSLATOR_MANAGED") == "1" and env.get("AI_TRANSLATOR_PLIST_VERSION") == "2"
+                version = env.get("AI_TRANSLATOR_PLIST_VERSION")
+                require(stat.S_IMODE(st.st_mode) == 0o600 and version in ("2", "3"))
+                require(args[1:-1] == (["-E", "-s"] if version == "3" else []))
+                require(env.get("AI_TRANSLATOR_MANAGED") == "1"
                         and env.get("AI_TRANSLATOR_LABEL") == self.label and "BRIDGE_HOST" in env
                         and "BRIDGE_PORT" in env and data["StandardOutPath"] == data["StandardErrorPath"] == "/dev/null")
             else:
-                require(env.keys() <= BASE_KEYS | SETTINGS_KEYS)
+                require(len(args) == 2 and env.keys() <= BASE_KEYS | SETTINGS_KEYS)
                 logs = self.home / "Library/Logs"
                 require(data["StandardOutPath"] == str(logs / "ai-translator-bridge.log")
                         and data["StandardErrorPath"] == str(logs / "ai-translator-bridge.err.log"))
@@ -227,9 +259,11 @@ class Manager:
         indent = re.search(r"(?m)^([ \t]+)path = ", raw)
         require(indent)
 
-        def field(name):
-            matches = re.findall(r"(?m)^" + re.escape(indent[1] + name) + r" = (.+)$", raw)
-            require(len(matches) == 1)
+        def field(name, *, optional=False):
+            matches = re.findall(r"(?m)^" + re.escape(indent[1] + name) + r" =(.*)$", raw)
+            if optional and not matches:
+                return None
+            require(len(matches) == 1 and matches[0].startswith(" "))
             return matches[0].strip()
 
         require(field("path") == str(self.path) and field("program") == data["ProgramArguments"][0])
@@ -241,10 +275,23 @@ class Manager:
             matches = re.findall(r"(?m)^[ \t]+" + key + r" => (.*)$", raw)
             require(matches == ([env[key]] if key in env else []))
         state = field("state")
-        require(state in ("running", "not running", "waiting", "spawn scheduled", "exited"))
-        pid = field("pid") if state == "running" else None
-        require(pid is None or pid.isdigit() and int(pid) > 0)
-        return Service(state, int(pid) if pid else None)
+        require(state in SERVICE_STATES)
+        pid = field("pid", optional=state != "running")
+        if pid is not None:
+            require(re.fullmatch(r"[1-9][0-9]{0,9}", pid))
+            pid = int(pid)
+            require(pid <= 0x7fffffff)
+        return Service(state, pid)
+
+    def _settled_service(self, installed):
+        # A PID may still appear or disappear before we can decide who owns the port.
+        deadline = now() + 5
+        while now() < deadline:
+            live = self.service(installed, deadline)
+            if not live or live.state not in TRANSIENT_STATES:
+                return live
+            sleep(max(0, min(.1, deadline - now())))
+        raise ManagementError("等候 5 秒後仍未能確認服務狀態。")
 
     def disabled(self):
         raw = successful(LAUNCHCTL, "print-disabled", self.domain)
@@ -262,7 +309,7 @@ class Manager:
         while now() < deadline:
             try:
                 current = self.service(installed, deadline)
-                if (current and current.pid and current.pid != previous_pid
+                if (current and current.state == "running" and current.pid and current.pid != previous_pid
                         and listeners(installed.config, deadline) == {current.pid}):
                     info = fetch_bridge_health(installed.config, min(deadline, now() + .75),
                                                label=self.label, pid=current.pid)
@@ -276,14 +323,22 @@ class Manager:
 
     def stop(self, old, service, allow_missing=False):
         self.unchanged(old, allow_missing)
-        require(self.service(old) == service and service is not None)
-        proc = command(LAUNCHCTL, "bootout", self.target)
+        require(service is not None)
+        live = self.service(old)
+        failed = False
+        if live and live.state != "removing":
+            # Startup may advance between reads, including while rolling back a failed launch.
+            if live != service:
+                require(service.state in STARTING_STATES and
+                        (live.state in STARTING_STATES or live.state == "running"))
+                require(service.pid is None or live.pid is None or service.pid == live.pid)
+            failed = command(LAUNCHCTL, "bootout", self.target).returncode != 0
         deadline = now() + 5
         while now() < deadline:
             live = self.service(old, deadline)
             if not live and not listeners(old.config, deadline):
                 return
-            if proc.returncode and live:
+            if failed and live and live.state not in TRANSIENT_STATES:
                 raise ManagementError("未能卸載服務，已保留設定檔。")
             sleep(max(0, min(.1, deadline - now())))
         raise ManagementError("未能確認服務已停止，已保留設定檔。")
@@ -303,7 +358,7 @@ class Manager:
         with self.lock():
             old = self.inspect()
             require(old)
-            live = self.service(old)
+            live = self._settled_service(old)
             self.unchanged(old)
             if live:
                 successful(LAUNCHCTL, "kickstart", "-k", self.target)
@@ -327,7 +382,7 @@ class Manager:
     def install(self):
         with self.lock():
             old = self.inspect()
-            service = self.service(old)
+            service = self._settled_service(old)
             disabled = self.disabled()
             candidate = write_temp(self.folder, "." + self.label + ".candidate-", self.candidate())
             try:
@@ -335,7 +390,7 @@ class Manager:
                 new = self.inspect(candidate)
                 require(new)
                 occupied = listeners(new.config)
-                if occupied and not (service and occupied == {service.pid}
+                if occupied and not (service and service.state == "running" and occupied == {service.pid}
                                      and old.config.host == new.config.host and old.config.port == new.config.port):
                     raise ManagementError(OCCUPIED)
                 self.unchanged(old)
@@ -385,15 +440,15 @@ class Manager:
                         self.path.unlink()
                 restored = self.inspect()
                 require((old is None and restored is None) or old and restored and restored.raw == old.raw)
-                live = self.service(restored)
+                live = self._settled_service(restored)
                 if service and not live:
                     self.bootstrap(restored)
-                    live = self.service(restored)
-                require(bool(live) == bool(service))
-                if service and service.pid:
+                if service and service.state == "running":
                     self.ready(restored)
-                if live and service and not service.pid:
-                    require(live.state == service.state)
+                elif service:
+                    require(self._settled_service(restored) == service)
+                else:
+                    require(live is None)
                 recovered = True
             except Exception:
                 recovered = False
@@ -420,7 +475,7 @@ def occupied_hint(config):
             installed = agent.inspect(allow_missing=True)
             if installed and (installed.config.host, installed.config.port) == (config.host, config.port):
                 live = agent.service(installed)
-                if live and live.pid and listeners(config) == {live.pid}:
+                if live and live.state == "running" and listeners(config) == {live.pid}:
                     return "已有受管理 Bridge，請用 bridge/launchagent.sh status 或 restart。"
         fetch_bridge_health(config, now() + .75)
         return "已有本機 Bridge 正在運行，請檢查啟動方式。"

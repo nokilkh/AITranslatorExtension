@@ -38,6 +38,7 @@ class Ticket:
     cancelled: bool = False
     execution_started: bool = False
     pending_cache: tuple | None = None
+    origin: str | None = None
 
     def check(self):
         if self.cancelled:

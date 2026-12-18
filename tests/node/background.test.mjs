@@ -249,3 +249,84 @@ test('M05 M21 normal sessions reuse bridge LRU after privacy is re-enabled witho
   const s=await w.send(begin());await w.send(submit(s));
   assert.equal(w.calls.at(-1).body.cache_policy ?? 'default','default');
 });
+
+test('Changing bridge with active exact and broad rules requires explicit confirmation',async()=>{
+  const w=worker();await w.send(begin());
+  await w.ui({action:'updateOriginPolicy',origin,auto:true});
+  await w.ui({action:'updateOriginPolicy',origin:'https://other.test',scope:'host',auto:true,confirmed:true});
+  const v=await w.ui({action:'probeBridgeCandidate',url:'http://localhost:8877'});
+  assert.equal(v.autoRuleCount,2);
+  const commit={action:'commitBridgeCandidate',validationId:v.validationId};
+  assert.equal((await w.ui(commit)).errorCode,'permission_required');
+  assert.equal(w.data.local.bridgeProfile.baseUrl,base);
+  assert.ok((await w.ui({...commit,confirmAutoRules:true})).success);
+  const s=await w.send(begin('auto'));await w.send(submit(s));
+  assert.equal(w.calls.at(-1).url,'http://localhost:8877/v1/jobs');
+});
+test('Revocation during a poll aborts HTTP, drops credentials and jobs, never contacts revoked origin',async()=>{
+  const options={granted:true},w=worker({},options);
+  const url='https://remote.test';
+  const v=await w.ui({action:'probeBridgeCandidate',url,token:uid(),remoteConfirmed:true});
+  await w.ui({action:'commitBridgeCandidate',validationId:v.validationId});
+  const s=await w.send(begin()),op=submit(s);await w.send(op);
+  const gate=deferred(),started=deferred();
+  options.fetch=async(url,init)=>{
+    started.resolve();
+    init.signal.addEventListener('abort',()=>gate.reject(Error('aborted')));
+    return gate.promise;
+  };
+  const poll=w.send({...op,action:'pollTranslationJob'});await started.promise;
+  await w.events.permissionRemoved({origins:['https://else.test/*']});
+  assert.equal(w.calls.at(-1).init.signal.aborted,false);
+  options.granted=false;
+  await w.events.permissionRemoved({origins:['https://remote.test/*']});
+  assert.ok(w.calls.at(-1).init.signal.aborted);
+  assert.equal((await poll).success,false);
+  assert.deepEqual(w.data.session.activeJobs,{});
+  assert.deepEqual(w.data.session.translationSessions,{});
+  assert.equal(w.data.session.bridgeCredentials,null);
+  assert.ok(!w.calls.some(c=>c.init.method==='DELETE'));
+  assert.equal(w.notices.at(-1).msg.errorCode,'permission_required');
+});
+test('Lost permission blocks poll and release even before an onRemoved notification',async()=>{
+  for(const action of ['pollTranslationJob','releaseTranslationJob']){
+    const options={granted:true},w=worker({},options);
+    const v=await w.ui({action:'probeBridgeCandidate',url:'https://remote.test',remoteConfirmed:true});
+    await w.ui({action:'commitBridgeCandidate',validationId:v.validationId});
+    const op=submit(await w.send(begin()));await w.send(op);
+    const count=w.calls.length;options.granted=false;
+    assert.equal((await w.send({...op,action})).errorCode,'permission_required');
+    assert.equal(w.calls.length,count);
+    assert.deepEqual(w.data.session.activeJobs,{});
+  }
+});
+test('Both declared and streamed oversized HTTP responses are cancelled before parsing',async()=>{
+  for(const declared of [true,false]){
+    let cancelled=false;
+    const w=worker({},{fetch:async()=>new Response(new ReadableStream({
+      pull(controller){controller.enqueue(new Uint8Array(1024*1024))},
+      cancel(){cancelled=true}
+    }),{headers:declared?{'content-length':'9000000'}:{}})});
+    assert.equal((await w.send(begin())).errorCode,'response_too_large');
+    assert.equal(cancelled,true);
+    assert.equal(w.calls.length,1);
+  }
+});
+test('Different authorization modes require revalidation and a fresh cache scope',async()=>{
+  const opts={health:health()},w=worker({},opts);
+  await w.send(begin());
+  const old=w.data.local.bridgeProfile.namespace;
+  opts.health.auth.mode='strict';
+  assert.equal((await w.send(begin())).errorCode,'bridge_identity_mismatch');
+  const v=await w.ui({action:'probeBridgeCandidate',url:base});
+  await w.ui({action:'commitBridgeCandidate',validationId:v.validationId});
+  assert.notEqual(w.data.local.bridgeProfile.namespace,old);
+});
+
+test('Existing site rules also require confirmation before replacing a migrated bridge candidate',async()=>{
+  const w=worker({local:{autoTranslateOrigins:[origin],bridgeCandidate:base}});
+  const v=await w.ui({action:'probeBridgeCandidate',url:'http://localhost:8844'});
+  assert.equal(v.autoRuleCount,1);
+  assert.equal((await w.ui({action:'commitBridgeCandidate',validationId:v.validationId})).errorCode,'permission_required');
+  assert.equal(w.data.local.bridgeCandidate,base);
+});

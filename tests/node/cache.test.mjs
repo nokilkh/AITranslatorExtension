@@ -100,3 +100,52 @@ test('M21 L09 explicit refresh skips local cache and sends a tagged job refresh'
   const body=w.calls.at(-1).body;
   assert.equal(body.cache_policy,'refresh');assert.equal(body.input_format,'tagged_v1');assert.equal(body.segment_count,1);
 });
+
+test('Sensitive content is blocked in direct submissions, both cache fields and imports',async()=>{
+  const w=worker();const s=await w.send(begin());
+  const text='client_secret='+'x'.repeat(30);
+  assert.equal((await w.send(submit(s,text))).errorCode,'sensitive_content');
+  assert.ok(!w.calls.some(c=>c.body));
+  await store(w,s,text);
+  await w.send({...s,action:'storeCachedTranslations',entries:[{text:'article',translation:text}]});
+  assert.equal(Object.keys(w.data.local.translationCacheV2||{}).length,0);
+  await store(w,s,'normal text');
+  const [k]=Object.keys(w.data.local.translationCacheV2);
+  const tuple=JSON.parse(k);tuple[9]=text;
+  const imported=await merge(w,{[JSON.stringify(tuple)]:{ts:Date.now(),translation:'test'}});
+  assert.equal(imported.skipped,1);
+  assert.ok(!JSON.stringify(w.data).includes(text));
+});
+test('Pairing, re-pairing and forgetting partition both caches without storing credential material',async()=>{
+  const w=worker();const first=await w.send(begin());
+  await store(w,first,'shared');
+  const scopes=new Set([w.data.local.bridgeProfile.namespace]);
+  for (const token of [uid(),uid(),null]) {
+    if (token) {
+      const v=await w.ui({action:'probeBridgeCandidate',url:base,token});
+      assert.ok((await w.ui({action:'commitBridgeCandidate',validationId:v.validationId})).success);
+      assert.ok(!JSON.stringify([w.data.sync,w.data.local]).includes(token));
+    } else await w.ui({action:'forgetBridgeToken'});
+    const s=await w.send(begin());
+    assert.deepEqual(Object.keys(await read(w,s,'shared')),[]);
+    await store(w,s,'shared'); await w.send(submit(s));
+    const scope=w.calls.at(-1).body.cache_scope;
+    assert.equal(scope,w.data.local.bridgeProfile.namespace);
+    assert.ok(!scopes.has(scope));scopes.add(scope);
+  }
+  assert.equal(scopes.size,4);
+});
+
+test('A browser restart without session credentials cannot reuse the paired namespace',async()=>{
+  const w=worker();
+  const pair=await w.ui({action:'probeBridgeCandidate',url:base,token:uid()});
+  assert.ok((await w.ui({action:'commitBridgeCandidate',validationId:pair.validationId})).success);
+  await store(w,await w.send(begin()),'paired');
+  const prior=w.data.local.bridgeProfile.namespace;
+  const fresh=worker({local:w.data.local,sync:w.data.sync});
+  assert.equal((await fresh.send(begin())).errorCode,'authentication_required');
+  const probe=await fresh.ui({action:'probeBridgeCandidate',url:base});
+  assert.ok((await fresh.ui({action:'commitBridgeCandidate',validationId:probe.validationId})).success);
+  assert.notEqual(fresh.data.local.bridgeProfile.namespace,prior);
+  assert.deepEqual(Object.keys(await read(fresh,await fresh.send(begin()),'paired')),[]);
+});

@@ -38,6 +38,7 @@
         "https://chromewebstore.google.com/*"
       ],
       "js": [
+        "sensitive-text.js",
         "content.js"
       ],
       "css": [

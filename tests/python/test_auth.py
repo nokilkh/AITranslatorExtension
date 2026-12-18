@@ -79,3 +79,36 @@ class Origins(Local):
             pre2 = dict(pre)
             pre2["Access-Control-Request-" + name] = "Invalid"
             self.assertEqual(self.request("OPTIONS", headers=pre2)[0], 400)
+
+    def test_host_media_type_and_failure_budget(self):
+        self.listen()
+        for host in ("foreign.test", "localhost", "127.0.0.1:0", "localhost.evil:" + str(self.port)):
+            self.assertEqual(self.request(headers={"Host": host})[0], 400)
+        for host in ("localhost", "[::1]", "127.0.0.1"):
+            self.assertEqual(self.request(headers={"Host": f"{host}:{self.port}"})[0], 200)
+        for mime in ("", "text/plain", "application/jsonp", "application/json; charset=utf-16"):
+            self.assertEqual(self.request("POST", "/chat/completions", self.body, {"Content-Type": mime})[0], 415)
+        self.assertFalse(self.calls)
+        self.configure(**STRICT)
+        for _ in range(10):
+            self.assertEqual(self.request()[0], 403)
+        status, data, _ = self.request()
+        self.assertEqual((status, data["error"]["code"]), (429, "auth_rate_limited"))
+        self.assertEqual(set(data["error"]), {"code", "message", "type", "retryable"})
+        self.assertEqual(self.request(headers={"Origin": EXT})[0], 200)
+
+    def test_bearer_throttled_before_compare_and_expires(self):
+        from unittest.mock import patch
+        self.listen()
+        file = self.path / "pair"
+        secret = secrets.token_urlsafe(32)
+        file.write_text(secret)
+        file.chmod(0o600)
+        self.configure(BRIDGE_TOKEN_FILE=str(file))
+        for _ in range(10):
+            self.assertEqual(self.request(headers={"Authorization":"Bearer invalid"})[0], 401)
+        with patch("bridge.runtime_config.AuthConfig.accepts", side_effect=AssertionError("should not compare")):
+            self.assertEqual(self.request(headers={"Authorization":"Bearer "+secret})[0], 429)
+        import time
+        with patch("time.monotonic", return_value=time.monotonic()+61):
+            self.assertEqual(self.request(headers={"Authorization":"Bearer "+secret})[0], 200)

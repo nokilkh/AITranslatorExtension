@@ -13,10 +13,10 @@ export const id = 'a'.repeat(32);
 export const popup = {id,url:'chrome-extension://'+id+'/popup.html'};
 export const sender = {id,tab:{id:7},frameId:0,documentId:uid(),origin,url:origin+'/article'};
 export const completion = content=>({choices:[{message:{content}}]});
-export const response = (body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>structuredClone(body)});
+export const response = (body,status=200)=>new Response(status===204?null:JSON.stringify(body),{status});
 export function health() {
   const clis = {};
-  for(const [engine,model] of Object.entries({gpt:'gpt-6.2-astra',agy:'gemini-4-neon',grok:'grok-4.7'})){
+  for(const [engine,model] of Object.entries({gpt:'gpt-6.3-astra',agy:'gemini-4-neon',grok:'grok-4.7'})){
     const fast = engine === 'grok';
     const efforts = ['low','high'];
     const models = engine==='gpt' ? [{id:model,base_model:model}] :
@@ -34,7 +34,7 @@ export function health() {
     limits:{max_body_bytes:2097152,agy_max_prompt_bytes:131072,job_result_ttl_sec:60,max_jobs:64}};
 }
 export function sandbox(extra={}) {
-  const context=vm.createContext({URL,TextEncoder,AbortController,crypto,btoa,structuredClone,clearTimeout,setTimeout,
+  const context=vm.createContext({URL,TextEncoder,TextDecoder,AbortController,crypto,btoa,structuredClone,clearTimeout,setTimeout,
     console:{warn(){throw Error('Unexpected console')},error(){throw Error('Unexpected console')}},...extra});
   const run = script=>vm.runInContext(script,context);
   context.importScripts=file=>run(source(file));
@@ -62,7 +62,7 @@ export function worker(data={}, options={}) {
     };
   }
   const event=name=>({addListener(fn){events[name]=fn}});
-  const chrome={storage,permissions:{contains:async()=>!!options.granted},
+  const chrome={storage,permissions:{onRemoved:event('permissionRemoved'),contains:async({origins})=>origins[0].startsWith('http://')||!!options.granted},
     runtime:{id,getURL:file=>'chrome-extension://'+id+'/'+file,onMessage:event('message'),onInstalled:event('install')},
     contextMenus:{onClicked:event('click'),create(){},async removeAll(){}},
     scripting:{async executeScript(){return [{documentId:sender.documentId}]},async insertCSS(){}},

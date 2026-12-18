@@ -5,12 +5,6 @@ const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8787';
 const DEFAULT_CLI_ENGINE = 'grok';
 const DEFAULT_TARGET_LANGUAGE = 'Traditional Chinese';
 
-const CLI_DEFAULT_CONFIGS = {
-  gpt: { model: 'gpt-6.2-astra', effort: 'low', fast: false },
-  agy: { model: 'gemini-4-neon', effort: 'low', fast: false },
-  grok: { model: 'grok-4.7', effort: 'low', fast: true }
-};
-
 const HEALTH_TIMEOUT_MS = 15000;
 const SINGLE_TIMEOUT_MS = 120000;
 const BATCH_TIMEOUT_MS = 135000;
@@ -24,7 +18,7 @@ async function setupContextMenu() {
   try {
     chrome.contextMenus.create({
       id: 'translatePage',
-      title: '使用 CLI 翻譯此網頁',
+      title: '翻譯此網頁（CLI 可能傳至雲端）',
       contexts: ['page', 'selection']
     });
   } catch {}
@@ -32,6 +26,7 @@ async function setupContextMenu() {
 
 
 importScripts('bridge-contract.js');
+importScripts('sensitive-text.js');
 const C = BridgeContract;
 const {ensure, isUuid, isObject} = C;
 const {local, sync, session} = chrome.storage;
@@ -41,7 +36,7 @@ const MAX_CACHE_ENTRIES = 10000;
 const MAX_SINGLE_CACHE_ENTRY_BYTES = 16384;
 const UTF8_ENCODER = new TextEncoder();
 const DAY = 86400000;
-const defaults = {cliEngine:DEFAULT_CLI_ENGINE, cliConfigs:CLI_DEFAULT_CONFIGS, targetLanguage:DEFAULT_TARGET_LANGUAGE,
+const defaults = {cliEngine:DEFAULT_CLI_ENGINE, cliConfigs:{}, targetLanguage:DEFAULT_TARGET_LANGUAGE,
   skipChinese:true, bilingualMode:false, executionSettings:{parallelRequests:5,batchSize:40}, perfDefaultsVersion:2};
 const validToken = value => typeof value === 'string' && /^[A-Za-z0-9._~-]{32,256}$/.test(value);
 const uuid = () => crypto.randomUUID();
@@ -49,7 +44,9 @@ const failure = code => C.normalizeBridgeError(0,{code});
 const safeError = e => e?.success === false ? C.normalizeBridgeError(e.httpStatus,{code:e.errorCode,retryable:e.retryable}) : failure('internal_error');
 const digest = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',UTF8_ENCODER.encode(text))),
   n=>n.toString(16).padStart(2,'0')).join('');
-const bridgeNamespace = (url,version) => digest(JSON.stringify([url,C.service,version]));
+const authScope = auth => [auth.mode,auth.token_required,auth.allow_no_origin].join('/');
+const bridgeNamespace = p => digest(JSON.stringify([p.baseUrl,C.service,p.protocolVersion,p.authScope,p.pairingVersion]));
+const MAX_RESPONSE_BYTES = 4*1024*1024;
 let profile, credentials, privacy, migration, candidateUrl, validation, ready;
 let origins, hosts, legacySites, generation, legacyCount, probeSequence = 0;
 let refreshScopes;
@@ -123,7 +120,8 @@ async function migrateSettingsV3() {
   const base=C.normalizeBridgeUrl(profile?.baseUrl);
   const profileValid=base.valid && base.baseUrl===profile.baseUrl && profile.service===C.service &&
     profile.schemaVersion===1 && (!base.isRemote || profile.remoteConfirmed===true) &&
-    profile.namespace===await bridgeNamespace(base.baseUrl,profile.protocolVersion);
+    typeof profile.authScope==='string' && isUuid(profile.pairingVersion) && (!profile.paired || !!credentials) &&
+    profile.namespace===await bridgeNamespace(profile);
   for (const [id,s] of Object.entries(saved.translationSessions || {})) {
     const x = s?.snapshot;
     if (!profileValid || !isUuid(id) || id !== s?.sessionId || !isUuid(s.runId) || !Number.isInteger(s.tabId) ||
@@ -158,9 +156,31 @@ function ensureStorageReady() {
 async function permission(base, confirmed) {
   ensure(base.valid,'invalid_url');
   if (base.isRemote) ensure(confirmed === true,'permission_required');
-  if (base.baseUrl.startsWith('https:')) {
-    ensure(await chrome.permissions.contains({origins:[base.permission]}),'permission_required');
+  ensure(await chrome.permissions.contains({origins:[base.permission]}),'permission_required');
+}
+async function readResponse(res) {
+  const length=Number(res.headers?.get('Content-Length'));
+  if (length>MAX_RESPONSE_BYTES) {
+    await res.body?.cancel().catch(()=>{});
+    throw failure('response_too_large');
   }
+  if (!res.body) return null;
+  const reader=res.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});
+  let size=0, text='';
+  try {
+    while (true) {
+      const {value,done}=await reader.read();
+      if (done) break;
+      size+=value.byteLength;
+      if (size>MAX_RESPONSE_BYTES) throw failure('response_too_large');
+      text+=decoder.decode(value,{stream:true});
+    }
+    return JSON.parse(text+decoder.decode());
+  } catch(error) {
+    await reader.cancel().catch(()=>{});
+    if (error?.errorCode==='response_too_large') throw error;
+    return null;
+  } finally { reader.releaseLock(); }
 }
 async function request(url, route, {method='GET',body,token,job,timeout=HEALTH_TIMEOUT_MS,refresh=false,s}={}) {
   const endpoint = C.buildEndpoint(url,route,job?.requestId) + (refresh ? '?refresh=1' : '');
@@ -169,15 +189,16 @@ async function request(url, route, {method='GET',body,token,job,timeout=HEALTH_T
   if (token) headers.Authorization='Bearer '+token;
   if (job) headers['X-Job-Key']=job.key;
   const controller = new AbortController();
-  if (s) {
-    checkActive(s);
-    controllers.set(controller,s);
-  }
+  const base=C.normalizeBridgeUrl(url);
+  if (s) checkActive(s);
+  controllers.set(controller,{s,base});
   const timer = setTimeout(()=>controller.abort(),timeout);
   try {
+    ensure(await chrome.permissions.contains({origins:[base.permission]}) && !controller.signal.aborted,'permission_required');
+    if (s) checkActive(s);
     const res=await fetch(endpoint,{method,headers,signal:controller.signal,body:body && JSON.stringify(body),
       redirect:'error',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
-    const data = res.status===204 ? null : await res.json().catch(()=>null);
+    const data = res.status===204 ? null : await readResponse(res);
     if (!res.ok) throw C.normalizeBridgeError(res.status,data?.error);
     if (route==='jobs') ensure(res.status===202 && isObject(data),'uncertain_job');
     if (method!=='DELETE') ensure(data !== null,route==='jobs'?'uncertain_job':'invalid_response');
@@ -198,23 +219,30 @@ async function probeBridgeCandidate(req) {
   ensure(!token || validToken(token),'authentication_required');
   const health=C.validateHealth(await request(base.baseUrl,'health',{token,refresh:req.refresh===true}));
   ensure(!health.auth.token_required || token,'authentication_required');
-  const namespace=await bridgeNamespace(base.baseUrl,health.protocol_version);
+  const sameEndpoint=profile?.baseUrl===base.baseUrl;
+  const reusePairing=sameEndpoint && !req.token && profile.paired===!!token && isUuid(profile.pairingVersion);
+  const pairingVersion=reusePairing ? profile.pairingVersion : uuid();
+  const next={baseUrl:base.baseUrl,remoteConfirmed:base.isRemote,schemaVersion:1,verifiedAt:Date.now(),
+    protocolVersion:health.protocol_version,service:C.service,revision:revision+1,
+    authScope:authScope(health.auth),pairingVersion,paired:!!token};
+  next.namespace=await bridgeNamespace(next);
+  const autoRuleCount=(profile?.baseUrl || candidateUrl)!==base.baseUrl ? origins.length+hosts.length : 0;
   ensure(seq===probeSequence && revision===(profile?.revision || 0),'validation_expired');
   const validationId=uuid();
-  validation={validationId,revision,token,expires:Date.now()+60000,seq,
-    next:{baseUrl:base.baseUrl,namespace,remoteConfirmed:base.isRemote,schemaVersion:1,verifiedAt:Date.now(),
-      protocolVersion:health.protocol_version,service:C.service,revision:revision+1}};
-  return {validationId,health};
+  validation={validationId,revision,token,expires:Date.now()+60000,seq,next,autoRuleCount,policyRevision:privacy.revision};
+  return {validationId,health,autoRuleCount};
 }
 async function commitBridgeCandidate(req) {
   const v=validation;
   ensure(v && v.validationId===req.validationId && v.revision===(profile?.revision||0)
     && Date.now()<v.expires && v.seq===probeSequence,'validation_expired');
+  ensure(v.policyRevision===privacy.revision,'validation_expired');
+  ensure(!v.autoRuleCount || req.confirmAutoRules===true,'permission_required');
   validation=null;
   const next=v.next;
   await permission(C.normalizeBridgeUrl(next.baseUrl),next.remoteConfirmed);
   ensure(v.seq===probeSequence,'validation_expired');
-  const changed=next.namespace!==profile?.namespace || next.baseUrl!==profile?.baseUrl || v.token!==(credentials?.token||'');
+  const changed=next.namespace!==profile?.namespace || next.baseUrl!==profile?.baseUrl;
   if (!changed) next.revision=profile.revision;
   const migrated={...migration,legacyBridgePending:false};
   await local.set({bridgeProfile:next,migrationState:migrated,bridgeCandidate:next.baseUrl});
@@ -232,6 +260,12 @@ async function forgetToken() {
   revokeWhere(()=>true,'bridge_profile_revoked');
   credentials=null;
   await persistRegistry();
+  if (profile) {
+    const next={...profile,revision:profile.revision+1,pairingVersion:uuid(),paired:false};
+    next.namespace=await bridgeNamespace(next);
+    await local.set({bridgeProfile:next});
+    profile=next;
+  }
 }
 function checkActive(s) {
   ensure(s && sessions.get(s.sessionId)===s,'cancelled');
@@ -247,11 +281,11 @@ function lookup(req,source) {
   checkActive(s);
   return s;
 }
-function release(s,op) {
+function release(s,op,canContact=true) {
   const job=jobs.get(op);
   if (job?.sessionId!==s.sessionId) return;
   jobs.delete(op);
-  if (s.snapshot.cancelSupported) {
+  if (canContact && s.snapshot.cancelSupported) {
     request(s.snapshot.bridgeUrl,'jobCancel',{method:'DELETE',token:credentials?.token,job,timeout:5000}).catch(()=>{});
   }
 }
@@ -259,8 +293,8 @@ function revokeWhere(match,reason,notify=true) {
   for (const [id,s] of sessions) {
     if (!match(s)) continue;
     sessions.delete(id);
-    for (const [controller,owner] of controllers) if (owner===s) controller.abort();
-    for (const op of jobs.keys()) release(s,op);
+    for (const [controller,owner] of controllers) if (owner.s===s) controller.abort();
+    for (const op of jobs.keys()) release(s,op,reason!=='permission_required');
     if (notify) chrome.tabs.sendMessage(s.tabId,{action:'sessionRevoked',sessionId:id,runId:s.runId,errorCode:reason},
       {documentId:s.documentId}).catch(()=>{});
   }
@@ -271,8 +305,20 @@ async function verifyProfile(p,refresh=false) {
   ensure(base.valid && base.baseUrl===p.baseUrl,'invalid_url');
   await permission(base,p.remoteConfirmed);
   ensure(profile===p,'bridge_profile_revoked');
+  ensure(!p.paired || credentials,'authentication_required');
   const h=C.validateHealth(await request(p.baseUrl,'health',{token:credentials?.token,refresh}));
-  ensure(h.protocol_version===p.protocolVersion && p.namespace===await bridgeNamespace(p.baseUrl,h.protocol_version)
+  if (!p.authScope && p.namespace===await digest(JSON.stringify([p.baseUrl,C.service,p.protocolVersion])) &&
+      p.protocolVersion===h.protocol_version && profile===p && (!h.auth.token_required || credentials)) {
+    // Upgrade a verified v2 namespace without reusing its unscoped cache.
+    const upgraded={...p,authScope:authScope(h.auth),pairingVersion:uuid(),paired:!!credentials};
+    upgraded.namespace=await bridgeNamespace(upgraded);
+    await serialize(async()=>{
+      ensure(profile===p,'bridge_profile_revoked');
+      await local.set({bridgeProfile:upgraded});
+      Object.assign(p,upgraded);
+    });
+  }
+  ensure(h.protocol_version===p.protocolVersion && p.authScope===authScope(h.auth) && p.namespace===await bridgeNamespace(p)
     && (!h.auth.token_required || credentials) && profile===p,'bridge_identity_mismatch');
   return h;
 }
@@ -295,8 +341,8 @@ async function beginTranslationSession(req,source) {
     const p=profile;
     const [prefs,h,originNamespace]=await Promise.all([sync.get(Object.keys(defaults)),verifyProfile(p),digest(source.origin)]);
     const engine=prefs.cliEngine;
-    ensure(C.engines.includes(engine) && h.clis[engine].available,'cli_not_found');
-    const cfg=C.normalizeConfig(h.clis[engine],prefs.cliConfigs?.[engine] || CLI_DEFAULT_CONFIGS[engine],true);
+    ensure(C.engines.includes(engine) && h.clis[engine].available,h.clis[engine]?.availability_code || 'cli_not_found');
+    const cfg=C.normalizeConfig(h.clis[engine],prefs.cliConfigs?.[engine] || h.clis[engine].default_config,true);
     ensure(typeof prefs.targetLanguage==='string' && prefs.targetLanguage.length>0 && prefs.targetLanguage.length<=128,'invalid_request');
     return await serialize(async()=>{
       checkPolicy();
@@ -371,7 +417,7 @@ async function recheck(s) {
   checkActive(s);
   ensure(h.instance_id===x.bridgeInstanceId && (x.cachePolicy!=='no-store'||h.capabilities.cache_no_store),
     'bridge_identity_mismatch');
-  ensure(h.clis[x.engine].available,'cli_not_found');
+  ensure(h.clis[x.engine].available,h.clis[x.engine].availability_code || 'cli_not_found');
   const cfg=C.normalizeConfig(h.clis[x.engine],{model:x.baseModel,effort:x.effort,fast:x.fast},true);
   ensure(cfg.effectiveModel===x.model,'invalid_model');
   s.verifiedAt=Date.now();
@@ -380,11 +426,12 @@ async function recheck(s) {
 function completionBody(x,req) {
   const tagged=req.inputFormat==='tagged_v1';
   ensure((tagged || req.inputFormat==='plain') && typeof req.text==='string' && req.text.trim(),'invalid_request');
+  ensure(!hasSensitiveText(req.text) && !hasSensitiveText(x.targetLanguage),'sensitive_content');
   if (tagged) ensure(Number.isInteger(req.segmentCount) && req.segmentCount>0 && req.segmentCount<=80,'invalid_request');
   const instruction=tagged ?
     'Translate each <<<id>>>text<<</id>>> segment to '+x.targetLanguage+'. Output ONLY the matching <<<id>>>translation<<</id>>> segments.' :
     'Translate to '+x.targetLanguage+'. Output ONLY the translation.';
-  const body={engine:x.engine,model:x.engine+'/'+x.model,reasoning_effort:x.effort,fast:x.fast,stream:false,
+  const body={cache_scope:x.bridgeNamespace,engine:x.engine,model:x.engine+'/'+x.model,reasoning_effort:x.effort,fast:x.fast,stream:false,
     messages:[{role:'system',content:instruction},{role:'user',content:req.text}],temperature:0.3};
   if (x.taggedSupported && tagged) Object.assign(body,{input_format:'tagged_v1',segment_count:req.segmentCount});
   if (x.cachePolicy==='no-store') body.cache_policy='no-store';
@@ -533,7 +580,7 @@ function canonicalEntry(key,value,legacyPrefix) {
       || !['','low','medium','high'].includes(effort) || typeof fast!=='boolean' || (engine==='agy' && fast)
       || typeof language!=='string' || !language.trim() || language.length>128 || typeof text!=='string' || !text.trim()) return;
   const canonical=JSON.stringify(t);
-  if (isOversizedCacheItem(canonical,value.translation)) return;
+  if (isOversizedCacheItem(canonical,value.translation) || [text,language,value.translation].some(hasSensitiveText)) return;
   return [canonical,{translation:value.translation,ts:Math.min(Date.now(),value.ts)}];
 }
 async function loadCache() {
@@ -691,8 +738,15 @@ async function handle(req,sender) {
       revokeWhere(old=>old===s,'cancelled',false);
       return serialize(persistRegistry);
     case 'releaseTranslationJob':
-      release(s,req.operationId);
-      return serialize(persistRegistry);
+      try {
+        await permission(C.normalizeBridgeUrl(s.snapshot.bridgeUrl),profile.remoteConfirmed);
+        checkActive(s);
+        release(s,req.operationId);
+      } catch (error) {
+        if (error.errorCode==='permission_required') revokeWhere(old=>old===s,'permission_required');
+        throw error;
+      } finally { await serialize(persistRegistry); }
+      return;
     case 'getCachedTranslations': return serialize(()=>getCachedTranslations(s,req.texts));
     case 'storeCachedTranslations': return storeCachedTranslations(s,req.entries);
     case 'submitTranslationJob':
@@ -723,6 +777,29 @@ function cancelTab(tabId) {
     return serialize(persistRegistry);
   }).catch(()=>{});
 }
+function coversHost(pattern,base) {
+  if (!base?.valid) return false;
+  if (pattern==='<all_urls>') return true;
+  const match=/^(\*|https?):\/\/([^/]+)\//.exec(pattern);
+  if (!match || (match[1]!=='*' && !base.permission.startsWith(match[1]+':'))) return false;
+  const host=new URL(base.origin).hostname;
+  return match[2]==='*' || match[2]===host || (match[2].startsWith('*.') &&
+    (host===match[2].slice(2) || host.endsWith(match[2].slice(1))));
+}
+chrome.permissions.onRemoved.addListener(({origins:removed=[]})=>{
+  if (!removed.length) return;
+  const affected=base=>removed.some(pattern=>coversHost(pattern,base));
+  for (const [controller,{base}] of controllers) if (affected(base)) controller.abort();
+  ++probeSequence;
+  validation=null;
+  return ensureStorageReady().then(()=>{
+    if (!affected(C.normalizeBridgeUrl(profile?.baseUrl))) return;
+    preparing.clear();
+    revokeWhere(()=>true,'permission_required');
+    credentials=null;
+    return serialize(persistRegistry);
+  }).catch(()=>{});
+});
 chrome.tabs.onRemoved.addListener(cancelTab);
 chrome.tabs.onUpdated.addListener((id,change)=>{ if (change.status==='loading') cancelTab(id); });
 
@@ -735,7 +812,7 @@ chrome.contextMenus.onClicked.addListener(async(info,tab)=>{
     try { await chrome.tabs.sendMessage(tabId,{action:'ping'},{documentId}); }
     catch {
       await chrome.scripting.insertCSS({target,files:['content.css']});
-      await chrome.scripting.executeScript({target,files:['content.js']});
+      await chrome.scripting.executeScript({target,files:['sensitive-text.js','content.js']});
     }
     await chrome.tabs.sendMessage(tabId,{action:'toggleTranslation'},{documentId});
   } catch { /* Restricted or navigated document. */ }

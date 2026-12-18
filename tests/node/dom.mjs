@@ -60,10 +60,11 @@ export function page(texts=[],options={}){
     if(r.action==='submitTranslationJob') return {success:true,state:'succeeded',translation:r.text.replace(/source/g,'譯文')};
     return {success:true};
   }
-  const window={innerHeight:800,setTimeout,clearTimeout,addEventListener:(k,fn)=>events[k]=fn};
+  const window={innerWidth:1024,innerHeight:800,removeEventListener:k=>delete events[k],setTimeout,clearTimeout,addEventListener:(k,fn)=>events[k]=fn};
   const chrome={runtime:{id,sendMessage,onMessage:{addListener:fn=>events.message=fn}}};
   const box=sandbox({chrome,document,window,MutationObserver,Node:{TEXT_NODE:3,ELEMENT_NODE:1},NodeFilter:{SHOW_TEXT:4},
-    getComputedStyle:n=>({opacity:'1',...n.style}),setTimeout,clearTimeout});
+    getComputedStyle:n=>({opacity:'1',getPropertyValue:k=>n.style[k]||'',...n.style}),setTimeout,clearTimeout});
+  box.load('sensitive-text.js');
   box.load('content.js');
   const message=(action,extra={})=>{let result;events.message({action,...extra},{id},r=>result=r);return result};
   const mutate=(addedNodes=[],removedNodes=[])=>observers.filter(o=>o.active).forEach(o=>o.fn([{type:'childList',target:body,addedNodes,removedNodes}]));

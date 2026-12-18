@@ -60,8 +60,8 @@
 
       --accent: #FF007F;
       --accent-hover: #FF2490;
-      --accent-active: #D9006C;
-      --accent-contrast: #FFFFFF;
+      --accent-active: #ED0076;
+      --accent-contrast: #000000;
       --accent-soft: #3B1D33;
       --accent-soft-hover: #4A2340;
       --accent-soft-text: #FF8AC4;
@@ -366,6 +366,11 @@
     .btn-reconnect:hover:not(:disabled) {
       background: var(--error-btn-hover);
       border-color: var(--error);
+    }
+
+    .btn-reconnect:active:not(:disabled) {
+      transform: translateY(var(--space-1px));
+      background: var(--error-bg);
     }
 
     .btn-reconnect:disabled {
@@ -1043,7 +1048,7 @@
       gap: var(--space-3);
       padding-top: var(--space-2px);
       font-size: var(--text-2xs);
-      color: var(--text-dim);
+      color: var(--text-label);
     }
 
     .footer-endpoint {
@@ -1184,6 +1189,7 @@
         </button>
       </div>
       <p id="cliUnavailableHint" class="field-warn hidden"></p>
+      <p id="modelNotice" class="settings-note warning"></p>
     </div>
 
     <!-- Translation Language Row -->
@@ -1219,7 +1225,7 @@
         <span>略過繁體／簡體中文（不翻譯）</span>
       </label>
 
-      <label class="checkbox-row" for="bilingualMode" title="開啟後每段會顯示一行原文、下一行譯文；關閉則直接原地替換（懸停可睇原文）">
+      <label class="checkbox-row" for="bilingualMode" title="開啟後每段會顯示一行原文、下一行譯文；關閉則直接原地替換（懸停或 Tab 睇原文）">
         <input type="checkbox" id="bilingualMode">
         <span>雙語對照顯示（一行原文、一行譯文）</span>
       </label>
@@ -1228,6 +1234,12 @@
         <input type="checkbox" id="autoTranslateSite">
         <span>每次打開此網站自動翻譯</span>
       </label>
+    </div>
+
+    <div>
+      <p class="settings-note" id="cloudNotice">網頁文字會交給 Bridge，所選 CLI 可能再傳送到雲端 AI。請勿翻譯敏感網頁。</p>
+      <p class="settings-note warning" id="securityNotice" role="status"></p>
+      <p class="settings-note" id="sensitiveNotice" role="status"></p>
     </div>
 
     <!-- Live Progress Card (shown while translating) -->
@@ -1280,6 +1292,7 @@
           <label class="field-label" for="bridgeAuthToken">配對 Token（選填，只限本次瀏覽器工作階段）</label>
           <input id="bridgeAuthToken" class="input input-mono" type="password" autocomplete="off" spellcheck="false" maxlength="256">
           <p id="pairingStatus" class="settings-note"></p>
+          <p class="settings-note">建議在 Bridge 設定 BRIDGE_AUTH_MODE=strict，以 BRIDGE_EXTENSION_IDS 指定本擴充功能 ID，並用 BRIDGE_TOKEN_FILE 啟用配對。重新啟動 Bridge 後，在上方輸入 Token，按「驗證並套用」。</p>
         </div>
         <div class="grid-2">
           <button type="button" id="applyBridgeBtn" class="btn btn-primary">驗證並套用</button>
@@ -1348,7 +1361,7 @@
 
     <footer class="footer">
       <span id="footerEndpoint" class="footer-endpoint">尚未驗證橋接服務</span>
-      <span class="footer-tip">懸停可睇原文</span>
+      <span class="footer-tip">懸停或 Tab 睇原文</span>
     </footer>
   </main>
 

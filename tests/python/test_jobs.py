@@ -88,7 +88,7 @@ class Jobs(Local):
         until(lambda: self.calls)
         for i in range(5):
             self.new()
-            self.post(messages=[{"content": str(i)}])
+            self.post(messages=[{"role": "user", "content": str(i)}])
         self.assertEqual(self.get()[1]["state"], "queued")
         for url in list(self.jobs.records):
             target = "/v1/jobs/" + url

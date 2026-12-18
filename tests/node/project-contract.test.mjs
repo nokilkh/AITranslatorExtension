@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -76,7 +75,7 @@ test('L04 dynamic layout values are tokenized and popup label targets resolve',(
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const scripts = ['bridge/start.sh', 'bridge/launchagent.sh', 'bridge/python.sh', 'bridge/server.py'];
 const runtime = [...scripts, 'manifest.json', '_locales/en/messages.json', 'bridge-contract.js',
-  'popup.html', 'popup.js', 'background.js', 'content.js', 'content.css',
+  'popup.html', 'popup.js', 'background.js', 'sensitive-text.js', 'content.js', 'content.css',
   'icons/icon16.png', 'icons/icon48.png', 'icons/icon128.png', 'icons/icon.svg',
   ...['agent_manager', 'cli_runtime', 'jobs', 'management_health', 'runtime_config', 'safe_log']
     .map(name => 'bridge/' + name + '.py')];
@@ -132,7 +131,7 @@ test('L11 Git and Cursor exclude local artifacts and retain all release files', 
   }
   check(root, [], [...local, ...docs], keep);
   // Test each file independently using Git's matcher. Leave the real index untouched.
-  const dir = mkdtempSync(join(tmpdir(), 'translator-ignore-'));
+  const dir = mkdtempSync(join(root, '.translator-ignore-'));
   try {
     const args = ['--git-dir=' + git(['rev-parse','--absolute-git-dir']).trim(), '--work-tree=' + dir];
     const ignoreFiles = ['.gitignore', ...(existsSync(join(root, '.cursorignore')) ? ['.cursorignore'] : [])];
@@ -176,6 +175,8 @@ test('L13 L14 M29 bilingual API, settings, reload and offline checks stay aligne
       'Job API v1','POST /v1/jobs','GET /v1/jobs/{job_id}','DELETE /v1/jobs/{job_id}',
       'X-Job-Key','BRIDGE_AUTH_MODE','BRIDGE_EXTENSION_IDS','BRIDGE_ALLOW_NO_ORIGIN',
       'BRIDGE_TOKEN_FILE','BRIDGE_AGY_INPUT_MODE','BRIDGE_REQUIRE_VERIFIED_NO_TOOLS',
+      'BRIDGE_AUTH_MODE=strict','auth_rate_limited','--print-timeout','agy_stream_unsupported',
+      'gpt-6.3-astra','sensitive-text.js','cache_scope','驗證並套用','重新連線',
       'stream-json','argv','UTF-8','subprocess.run','no-store','exact origin','chrome.storage.session',
       'chrome://extensions/','Reload','./bridge/start.sh','./bridge/launchagent.sh restart',
       './bridge/launchagent.sh install','python3 -B tests/run-offline.py','git diff --check',
@@ -214,5 +215,28 @@ test('L15 evidence distinguishes integration boundaries and maps each ID to a na
     const source = read('tests/' + (python?'python/':'node/') + file);
     const titles = python ? /^\s*def test_([A-Za-z0-9_]+)\(/gm : /^\s*test\(['"]([^'"]+)/gm;
     assert.ok([...source.matchAll(titles)].some(m=>m[1].split(/[_ ]/).includes(id)),id);
+  }
+});
+
+test('WCAG AA for normal, hover, pressed, selected, footer and body colors',()=>{
+  const css=read('popup.html').split('<style>')[1].split('</style>')[0];
+  const palette=new Map([...css.matchAll(/(--[\w-]+):\s*#([a-f\d]{6});/gi)].map(m=>[m[1],m[2]]));
+  const rule=selector=>css.split(selector+' {')[1].split('}')[0];
+  const color=(rules,key)=>{
+    const token=rules.match(new RegExp('\\b'+key+':\\s*var\\((--[\\w-]+)\\)'))?.[1];
+    assert.ok(palette.has(token),key);
+    const [r,g,b]=palette.get(token).match(/../g).map(h=>parseInt(h,16)/255)
+      .map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+    return .2126*r+.7152*g+.0722*b;
+  };
+  const body=rule('body'), primary=rule('.btn-primary');
+  assert.equal(palette.get('--accent-contrast'),'000000');
+  assert.match(rule('.footer'),/color:\s*var\(--text-label\)/);
+  for(const [label,rules] of [['normal',primary],['hover',rule('.btn-primary:hover:not(:disabled)')+primary],
+    ['pressed',rule('.btn-primary:active:not(:disabled)')+primary],['selected',rule('.segment-btn[aria-checked="true"]')],
+    ['footer',rule('.footer')+body],['body',body]]){
+    const a=color(rules,'color'),b=color(rules,'background');
+    const ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    assert.ok(ratio>=4.5,label+' '+ratio.toFixed(2));
   }
 });

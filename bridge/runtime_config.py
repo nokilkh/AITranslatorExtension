@@ -177,7 +177,7 @@ def load_config(environ):
     auth = AuthConfig(mode, ids, origins, boolean("ALLOW_NO_ORIGIN", mode == "compatible"), digest)
     return BridgeConfig(normalize_host(environ.get("BRIDGE_HOST", "127.0.0.1")),
                         parse_port(environ.get("BRIDGE_PORT")), **values,
-                        agy_input_mode=option("AGY_INPUT_MODE", ("auto", "stream-json", "argv")),
+                        agy_input_mode=option("AGY_INPUT_MODE", ("auto", "stream-json")),
                         require_verified_no_tools=boolean("REQUIRE_VERIFIED_NO_TOOLS", False),
                         sandbox_dir=environ.get("BRIDGE_SANDBOX_DIR"), auth=auth)
 
@@ -210,6 +210,12 @@ ERRORS = {
     "job_expired": (410, "Job expired."),
     "body_too_large": (413, "Request body too large."),
     "prompt_too_large": (413, "Prompt too large."),
+    "unsupported_media_type": (415, "Expected application/json."),
+    "auth_rate_limited": (429, "Too many authentication failures. Retry later."),
+    "sensitive_content": (400, "Sensitive text excluded."),
+    "cli_output_too_large": (502, "CLI output too large."),
+    "agy_stream_unsupported": (503, "AGY requires stream-json input, output and print timeout."),
+    "invalid_catalog": (503, "No usable models available."),
     "auth_error": (502, "CLI authentication required."),
     "rate_limit": (502, "CLI rate limit reached."),
     "network_error": (502, "CLI connection failed."),

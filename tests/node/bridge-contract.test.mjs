@@ -23,7 +23,16 @@ test('M23 malformed nested catalogs fail closed',()=>{
     h=>h.clis.grok.models[0].base_model='gpt',h=>h.clis.gpt.default_config.model='unknown',
     h=>h.clis.grok.base_models[0].efforts=['max'],h=>h.clis.grok.models[0].id='gpt',
     h=>h.capabilities.jobs_v1='yes',h=>h.instance_id=null]){
-    const h=health(); corrupt(h); assert.throws(()=>c.validateHealth(h));
+    const h=health(); corrupt(h);
+    if(h.service!=='ai-translator-cli-bridge' || Array.isArray(h.clis) || h.capabilities.jobs_v1==='yes' || !h.instance_id)
+      assert.throws(()=>c.validateHealth(h));
+    else {
+      const {clis}=c.validateHealth(h);
+      assert.equal(Object.values(clis).filter(x=>x.available).length,2);
+      const invalid=Object.values(clis).find(x=>!x.available);
+      assert.equal(invalid.availability_code,'invalid_catalog');
+      assert.throws(()=>c.normalizeConfig(invalid,invalid.default_config,true));
+    }
   }
 });
 test('M12 mixed exact variant policy and GPT Fast controls',()=>{
@@ -33,7 +42,7 @@ test('M12 mixed exact variant policy and GPT Fast controls',()=>{
     assert.equal(cfg.effectiveModel,v.id);
   }
   assert.equal(c.normalizeConfig(clis.grok,{model:'grok-4.7',effort:'high',fast:true}).fast,false);
-  assert.equal(c.normalizeConfig(clis.gpt,{model:'gpt-6.2-astra',effort:'high',fast:true}).fast,true);
+  assert.equal(c.normalizeConfig(clis.gpt,{model:'gpt-6.3-astra',effort:'high',fast:true}).fast,true);
 });
 test('M24 M05 errors and mismatched jobs never expose untrusted diagnostics',()=>{
   for (const status of [401,403,429,502]){
@@ -49,7 +58,7 @@ test('M23 v2 malformed counters, engine flags, and unrelated base IDs are reject
   for(const bad of [{port:-1},{cache_size:'500'},{max_concurrency:0},{timeout_sec:null},{default_engine:'x'}])
     assert.throws(()=>c.validateHealth({...health(),...bad}));
   for(const patch of [{label:'<unsafe>'},{efforts:['max']},{models:[{}]}]){
-    const h=health();Object.assign(h.clis.agy,patch);assert.throws(()=>c.validateHealth(h));
+    const h=health();Object.assign(h.clis.agy,patch);assert.equal(c.validateHealth(h).clis.agy.available,false);
   }
 });
 test('M12 sparse Grok selection resolves listed aliases, exact IDs and default',()=>{

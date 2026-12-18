@@ -40,18 +40,18 @@
 
 ### 2. 閱讀體驗與過濾選項
 - **預設繁體中文**：來源自動偵測，目標語言預設「繁體中文」，另支援廣東話口語、簡體中文、英文、日文、韓文等共 15 種語言。
-- **原地替換 ＋ Hover 原文**：預設直接原地替換文字節點，滑鼠懸停即可在 tooltip 查看原文。
+- **原文提示**　預設原地替換文字。懸停或按 Tab 聚焦可查看原文，指標可移入提示。按 Escape 關閉。雙語模式直接顯示兩行，保留網站文字顏色。
 - **雙語對照顯示**（預設關閉）：勾選後逐段顯示「一行原文、一行譯文」，已翻譯頁面支援即時切換，無需重新呼叫 CLI。
 - **自動略過繁體／簡體中文**（預設開啟）：自動跳過繁／簡中文及中文為主的段落，只翻譯外文內容以節省時間與額度，不影響日文（含假名）、韓文及英文翻譯。
 - **停止、還原、重新翻譯**　停止會撤銷剩餘工作和動態監聽，保留已譯內容。還原會保留網站後來的修改。重新翻譯從原文開始，略過擴充快取，並在支援時要求 Bridge 刷新。
 - **站點自動翻譯與 SPA 動態監聽**：可針對常用網站啟用「每次打開此網站自動翻譯」，並持續翻譯動態載入的新內容。
 
 ### 3. 翻譯加速與雙層快取
-- **可視區優先排序**：優先翻譯目前視窗內可見文字，自動過濾隱藏節點、`<code>` / `<pre>` / `<svg>` / `<kbd>` / `<samp>`、URL 與電郵地址。
+- **可視區優先**　先處理可見文字。略過隱藏或可編輯內容、程式碼等元素（如 `code`、`pre`、`svg`、`kbd`、`samp`）、獨立 HTTP(S) 網址及獨立電郵。文章內一般網址仍可能送出。
 - **字元預算動態合批**：首屏採用快批預算（約 1,800 字 / 18 段）提早呈現譯文，後續每批預算約 3,500 字（預設上限 40 段、共用 5 並行名額；單一長段優先保持完整，超出位元組上限時分拆）。
 - **編號標籤分段與局部重試**：採用 `<<<id>>>...<<</id>>>` 編號標籤對齊段落，已成功段落即時套用，僅針對缺失段落局部重試。
 - **雙層快取**：
-  - Bridge 端記憶體 LRU 快取（預設 500 條，快取鍵涵蓋引擎、模型、推理強度、Fast 與完整內容）
+  - Bridge 記憶體 LRU 預設 500 條，按認證範圍、請求 Origin、輸入格式、段數、引擎、模型、推理強度、Fast 與完整提示摘要區分。
   - 擴充端 `chrome.storage.local` 持久化快取（最多 10,000 條），於「進階設定」支援 JSON 匯出／匯入。
 
 ---
@@ -100,6 +100,8 @@ cd AITranslatorExtension
 ./bridge/start.sh
 ```
 
+
+**預設為未配對相容模式。** 其他本機程式及擴充功能可能使用你的模型額度。日常使用建議啟用下方的 `strict`、指定 Extension ID 並設定 Token 配對。
 預設監聽 `http://127.0.0.1:8787`，終端機會列出埠號及各 CLI 可用狀態。改用背景服務前，請先在自己啟動的前景視窗按 Ctrl+C。
 
 **macOS 登入時自動啟動（選用）**
@@ -115,6 +117,8 @@ cd AITranslatorExtension
 
 管理器檢查 Label、擁有者、plist、執行程式及監聽程序，拒絕接管不明服務。安裝會先預檢再原子替換，若啟動或 5 秒就緒檢查失敗，會嘗試回復原設定及運行狀態。退出碼 2 表示回復失敗，請保留備份並先核對狀態。
 
+新安裝的 v3 plist 使用 Python `-E -s`。管理器只接受權限 0600 的 v2／v3 plist，並按版本核對完整參數。更新原始碼不會改寫現有 plist。
+
 ### 3. 載入 Chrome 擴充功能
 
 1. 於瀏覽器開啟 `chrome://extensions/`（Edge 為 `edge://extensions/`）。
@@ -125,9 +129,9 @@ cd AITranslatorExtension
 ### 4. 開始翻譯
 
 1. 開啟可翻譯的 HTTP(S) 網頁，點擊擴充圖示。
-2. 確認右上角狀態膠囊顯示綠燈 **`● 已連線`**。
+2. 確認右上角狀態為「已連線」，閱讀雲端、配對及工具限制提示。
 3. 選擇 CLI 引擎、模型、推理強度（及 Fast 開關）與目標語言。
-4. 點擊「**翻譯此網頁**」，或於網頁按右鍵選擇「**使用 CLI 翻譯此網頁**」。
+4. 按「**翻譯此網頁**」，或按右鍵選「**翻譯此網頁（CLI 可能傳至雲端）**」。可按「停止翻譯」、「還原原文」或「重新翻譯」。
 
 ---
 
@@ -135,7 +139,7 @@ cd AITranslatorExtension
 
 | 引擎 | 底層 CLI | 預設查找位置 / 環境變數 | 預設設定 | 模型清單來源 | 備註 |
 |---|---|---|---|---|---|
-| **GPT CLI** | `codex` | `~/.local/bin/codex`<br>`CODEX_BIN` | `gpt-6.2-astra`（自動回退首個可用模型）<br>`low` / `fast: false` | 讀取 `$CODEX_HOME/models_cache.json`，過濾隱藏模型並按優先度排序 | `Fast` 對應 `service_tier="fast"`；啟用 `--ignore-user-config --ignore-rules` 加速啟動 |
+| **GPT CLI** | `codex` | `~/.local/bin/codex`<br>`CODEX_BIN` | `gpt-6.3-astra`（內建）<br>`low` / `fast: false` | 讀取 `$CODEX_HOME/models_cache.json`，排除隱藏及無相容 effort 的型號 | 優先選可用的最高數字版本 Astra。Fast 對應 `service_tier="fast"` |
 | **AGY CLI** | `agy` | `~/.local/bin/agy`<br>`AGY_BIN` | `gemini-4-neon`<br>`low` | 自動執行 `agy models` 並依 `-low`/`-medium`/`-high` 分組 | 2 欄控制（Model + Effort）；無 effort 後綴的獨立模型自動停用推理強度欄 |
 | **Grok CLI** | `cursor-agent` | `~/.local/bin/cursor-agent`<br>`CURSOR_AGENT_BIN` | `grok-4.7`<br>`low` / `fast: true` | 自動執行 `cursor-agent models` 並依版本號由新到舊排序 | **嚴格限定 xAI Grok 模型**（`^(?:cursor-)?grok-`），過濾非 Grok 模型，未列出的組合回 `400` |
 
@@ -155,6 +159,8 @@ cd AITranslatorExtension
 ## Bridge HTTP API
 
 `GET /health` 的 `protocol_version=2` 表示 Bridge 協議版本，`capabilities.jobs_v1` 才表示支援 Job API v1。請同時檢查 `service`、`instance_id`、`clis`、`auth` 與 `limits`。同一輪翻譯固定分頁、文件、Bridge 實例、模型及目標語言。
+
+只接受單一 `Host` 標頭，值為 `localhost`、`127.0.0.1` 或 `[::1]` 加實際監聽埠（80 可省略）。反向代理須重寫 Host。POST 必須提供 `Content-Type: application/json`，可附 UTF-8 charset，否則回 415。`messages` 限 1–64 則，每則須有 `system`、`user` 或 `assistant` 角色，陣列內容最多 256 個文字項目。擴充功能按串流計算回應大小，超過 4 MiB 即停止。
 
 | 方法及路徑 | 行為 |
 |---|---|
@@ -203,18 +209,25 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
 
 - 在 Popup「進階設定」輸入位址，按「驗證並套用」。錯誤草稿不取代現用設定。Background 先驗證健康回應及模型清單，拒絕重新導向、內嵌憑證、查詢字串與片段。遠端僅接受 HTTPS，須先確認信任及授予該主機權限。只向可信任的目的地輸入配對資料，驗證健康狀態時已會送出配對標頭。
 - Manifest 的固定 HTTP 主機權限只有 `localhost` 和 `127.0.0.1`。`https://*/*` 是按需授予的選用權限。Content Script 在一般 HTTP(S) 頁面執行，排除 Chrome 商店。解析器及 Bridge 支援 IPv6 loopback，Manifest 未列出 HTTP IPv6 權限。
+- 保留靜態 Content Script 以便開頁即核對自動翻譯規則及支援動態頁面。這代表腳本可以接觸一般頁面的 DOM。改成按需註冊需要另驗更新、撤權、舊分頁與首次開頁。移除 Bridge 主機權限會中止相關請求、清除本機工作與工作階段配對。撤權後不再送輪詢或 DELETE，已提交的伺服器工作可能繼續至完成或逾時。
 - `BRIDGE_AUTH_MODE=compatible` 預設接受有效的 Chrome Extension Origin 及沒有 Origin 的本機請求。可用 `BRIDGE_EXTENSION_IDS` 限制插件，或在 `BRIDGE_ALLOWED_ORIGINS` 逐一加入完整 HTTP(S) 來源。清單用逗號分隔。
 - **Strict Origin**　於 `chrome://extensions/` 取得 Extension ID。設定 `BRIDGE_AUTH_MODE=strict`，`BRIDGE_EXTENSION_IDS` 必須包含至少一個 32 位小寫 a–p ID，`BRIDGE_ALLOWED_ORIGINS` 必須留空。預設拒絕沒有 Origin 的請求，包括上面的 curl。`BRIDGE_ALLOW_NO_ORIGIN` 可明確覆寫兩種模式的行為。只有獲准的 Origin 會收到 CORS／PNA 標頭。
 - **Bearer Token**　Origin 無法驗證本機程序身份。兩種模式均可額外指定 `BRIDGE_TOKEN_FILE`，使用專案外絕對路徑、目前帳戶擁有、權限 0600、無符號或額外硬連結的普通檔案。內容為 32–256 個英數或 `._~-` 字元。啟用後，除 OPTIONS 預檢外，所有端點包括 health 均須提供 Bearer 認證。先核對來源（403），再檢查配對（401）。在 Popup 的配對欄輸入並套用，憑證與工作密鑰只存於 `chrome.storage.session` 的受信任環境。可按「解除配對」，瀏覽器工作階段結束後須重新配對。
+- `/health` 以 `auth.unpaired_compatible` 標示未配對相容模式。來源拒絕及配對失敗各使用獨立的本機共用限額，每 60 秒各 10 次，其後回 `429 auth_rate_limited`。配對限額用盡後，正確憑證亦要等候。請勿把 Token 加入網址、範例或日誌。
 
 ### 執行隔離及 AGY 傳輸
 
-- Bridge 使用 `subprocess.run(..., shell=False)`、受限的環境變數集合，每次呼叫及探測均在系統暫存區建立獨立 0700 空 workspace，檢查擁有權並在結束後清理。GPT 使用 stdin、`-s read-only --ephemeral` 及獨立回覆檔。AGY 使用 `--sandbox --mode plan --disable-slash-commands`。Grok 使用 stdin 和 `--mode ask --sandbox enabled`，探索、路由及執行均只允許清單內的 xAI 模型。
+- 三款 CLI 的翻譯正文只經 stdin 傳送，絕不放入 argv。Bridge 使用 `subprocess.run(..., shell=False)`、固定 PATH、帳戶 HOME 與有限環境，移除繼承的代理、Shell 及執行時注入變數。每次執行及探測使用獨立 0700 空 workspace。Codex 使用 `-s read-only --ephemeral --ignore-user-config --ignore-rules`，要求停用搜尋、清空 MCP 設定及禁止申請額外權限。只讀取獨立 0600 回覆檔，檔案無效或空白即失敗。
+- **Grok CLI** 只接受清單內的 xAI Grok 組合。翻譯時，`cursor-agent` 保留 `--mode ask --sandbox enabled`，並以 `--trust --workspace <empty_dir>` 略過信任提示。Bridge 每次在系統暫存區新建獨立目錄，確認路徑、擁有人、0700 權限及目錄為空後，才把該目錄同時用作工作目錄（cwd）及 `--workspace`。模型探測和其他引擎都不使用 `--trust`。`/health` 的 `clis.grok.capability_notes` 以 `trust_empty_workspace_only` 標示此限制。
 - `available` 表示本機能力檢查結果，登入、模型回應與工具限制仍要另外驗證。三款引擎現時均回報 `tools_disabled_verified=false`。設定 `BRIDGE_REQUIRE_VERIFIED_NO_TOOLS=1` 會拒絕全部未驗證引擎。工作目錄驗證失敗亦會回報 `unsafe_cli_capability`。日誌只記錄固定事件欄位，受管理服務會輪替日誌。
-- `BRIDGE_AGY_INPUT_MODE` 可設 `auto`（預設）、`stream-json` 或 `argv`。自動模式按本機 help 是否同時列出 `stream-json` 輸入及輸出，選擇 stdin JSON 事件或 `argv`。後者以 `-p=` 傳入，其他本機程序可能看見完整內容。若要避免此回退，指定 `stream-json`，先驗證實際 CLI 版本的事件格式。提交後不會切換模式重送。完整 prompt（含角色、系統指令及防護文字）預設限 128 KiB UTF-8，超限或 E2BIG 回 413。前端會嘗試安全拆分，整段成功後才寫入。
-- 模型組合以目前 catalog 為準。Effort 及 Fast 只可選實際組合，Fast 對應 GPT 服務層級或 Grok 變體。探測失敗時可沿用指紋相符且驗證未滿 24 小時的清單，否則使用內建候選。列出模型不保證帳戶有權使用。
+- 預設不啟用嚴格禁工具開關。沙箱、提示及參數無法證明所有工具、檔案、MCP 或網絡操作都已封鎖。AGY 的事件檢查在執行後進行，無法撤回已發生的操作。CLI stdout 及 Codex 回覆檔各限 4 MiB，stderr 限 256 KiB。即使退出碼為 0，明確的錯誤診斷仍會令請求失敗。
+- `BRIDGE_AGY_INPUT_MODE` 只接受 `auto`（預設）或 `stream-json`。兩者都會先檢查 help 內的串流輸入、輸出及 `--print-timeout`，缺少能力回 `503 agy_stream_unsupported`，不會改道重送。AGY 使用 `--sandbox --disable-slash-commands`、基礎模型及獨立 effort，按剩餘期限設定 CLI 及 Python timeout。驗證同一 `conversation_id`，容許 `init.tools` 能力清單，拒絕工具步驟，只讀取 `result.status=SUCCESS` 的 `result.response`。完整 UTF-8 prompt 預設上限 128 KiB，超限或 E2BIG 回 413，擴充功能會嘗試分拆並在整段完成後才替換。
+- 每款引擎獨立驗證清單。模型來源上限 2 MiB、512 個項目或 CLI 行。只接受列出的模型與組合。GPT 只提供清單支援的 Low、Medium、High 及 Fast。已載入但空白、損壞或全部不相容的清單只停用該引擎。找不到清單或探測失敗時，可沿用指紋相符且驗證未滿 24 小時的清單，否則顯示 `model_source=fallback` 的內建候選。內建組合未經帳戶驗證。失效偏好會保留，請重新偵測或手動另選。
 
 ### 網站範圍與快取
+
+- **敏感段落**　`sensitive-text.js` 在分批前檢查文字節點，亦合併檢查同一段落、清單項、表格儲存格、標題、圖說或定義項的文字。略過常見內嵌電郵、帶帳密的網址、部分供應商金鑰、Bearer、Basic 認證標頭、常見 JWT、私鑰標記及區塊、Cookie 標頭與明確的密碼、密鑰或 Token 賦值。只顯示略過數量。Background 在提交、快取及匯入時再檢查。Bridge 拒絕命中的輸入，命中的譯文不寫入兩層快取。這些格式檢查會有誤判，亦可能漏掉拆散、編碼、未知格式、姓名、付款及其他私人內容。請勿翻譯敏感頁面，並在「進階設定」勾選「排除此來源」。
+- **更換目的地**　啟用自動翻譯會提示雲端流向。切換 Bridge 位址前須重新確認現有規則數量及目的地，取消則保留原設定。重新配對或解除配對會更新隨機版本。擴充快取及 Bridge LRU 使用包含認證模式與配對版本的非密鑰摘要 `cache_scope`。摘要只分隔快取，無授權作用。舊版 Bridge 可能不支援此欄位。
 
 - **自動翻譯**　預設 exact origin，協定、主機及有效連接埠都須相同。擴至同一主機的 HTTP、HTTPS 及所有埠須另行確認，不包括子網域。授權留在本機，舊 hostname 規則須重新確認。撤銷會停止相關自動工作。「排除此來源」同時阻止手動及自動翻譯。
 - **保存與清除**　預設在 `chrome.storage.local` 保存原文及譯文 30 日，可選 1、7、30、90 日或不限期。V2 鍵區分 Bridge、來源、提示版本、模型設定及目標語言。過期項目不命中，後續使用時清理。可清除此來源、全部新版或另行清除舊版。清除只影響擴充功能，Bridge 記憶體 LRU 仍可保有資料。清除範圍內的未命中請求會要求支援的服務刷新。
@@ -241,7 +254,7 @@ curl -s http://127.0.0.1:8787/v1/chat/completions \
 | `BRIDGE_AGY_MAX_PROMPT_BYTES` | `131072` | 4096–1048576 | 完整 UTF-8 prompt 上限，實際值不超過正文上限 |
 
 - `BRIDGE_HOST` 預設 `127.0.0.1`，只接受該位址、`localhost`（轉為 IPv4）或 `::1`。`BRIDGE_DEFAULT_ENGINE` 可選 `gpt`、`agy`、`grok`，預設或無效值使用 `grok`。
-- `CODEX_BIN`、`AGY_BIN`、`CURSOR_AGENT_BIN` 可指定執行檔，否則依序檢查 `~/.local/bin/` 和 PATH。`CODEX_HOME` 預設 `~/.codex`。`BRIDGE_GPT_DEFAULT_MODEL`、`BRIDGE_AGY_DEFAULT_MODEL`、`BRIDGE_GROK_DEFAULT_MODEL` 覆寫偏好的基礎模型。
+- `CODEX_BIN`、`AGY_BIN`、`CURSOR_AGENT_BIN` 須為可信任執行檔的絕對路徑。無效覆寫會停用該引擎。未設定時檢查 `~/.local/bin/`、AGY 應用程式目錄及固定系統目錄。拒絕專案或暫存區內的目標、非目前帳戶或 root 擁有、群組或其他人可寫入的執行檔。`CODEX_HOME` 接受絕對路徑，預設 `~/.codex`。`BRIDGE_GPT_DEFAULT_MODEL`、`BRIDGE_AGY_DEFAULT_MODEL`、`BRIDGE_GROK_DEFAULT_MODEL` 指定偏好的基礎模型，必須在清單內。
 - `BRIDGE_SANDBOX_DIR` 預設為系統暫存目錄內的 `ai-translator-cli-sandbox-v2-<uid>`。自訂絕對路徑須在該暫存區內、專案及家目錄以外，使用當前帳戶擁有的 0700 私有目錄。
 - `BRIDGE_PYTHON` 可指定 Python 3.10+ 執行檔絕對路徑，否則由 PATH 尋找 `python3`。`BRIDGE_LAUNCHAGENT_LABEL` 預設 `com.ai-translator.bridge`，可加一段點號分隔的小寫英數及連字號後綴（首字英數，最多 32 字元）。
 
@@ -256,6 +269,7 @@ AITranslatorExtension/
 ├── popup.js
 ├── background.js
 ├── bridge-contract.js
+├── sensitive-text.js
 ├── content.js
 ├── content.css
 ├── bridge/
@@ -286,7 +300,7 @@ AITranslatorExtension/
 |---|---|
 | `popup.html`、`popup.js` | 在 `chrome://extensions/` 按 Reload，再開 Popup |
 | `background.js`、`bridge-contract.js`、`manifest.json`、locale | 按 Reload，核對權限及配對狀態 |
-| `content.js`、`content.css` | 按 Reload，並重新載入目標分頁 |
+| `content.js`、`content.css`、`sensitive-text.js` | 按 Reload，並重新載入目標分頁 |
 | `bridge/server.py` 或其他 Bridge Python 模組 | 前景服務在原視窗按 Ctrl+C，再執行 `./bridge/start.sh`。已由 LaunchAgent 管理則用 `./bridge/launchagent.sh restart` |
 | `bridge/launchagent.sh`、啟動腳本、plist、直譯器或受管理環境設定 | 重新執行 `./bridge/launchagent.sh install`，再用 `./bridge/launchagent.sh status` 核對。restart 沿用已安裝設定 |
 
@@ -314,6 +328,7 @@ bash -n bridge/start.sh
 bash -n bridge/launchagent.sh
 bash -n bridge/python.sh
 node --check bridge-contract.js
+node --check sensitive-text.js
 node --check background.js
 node --check content.js
 node --check popup.js

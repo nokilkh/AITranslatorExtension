@@ -64,7 +64,8 @@ test('M23 M24 corrupted catalog or stale health resets spinner, keeps last valid
   opts.send=()=>({success:true,health:h,message:'<unsafe>'});
   await n.refreshModelsBtn.fire('click');
   assert.equal(n.refreshModelsBtn.disabled,false);assert.equal(n.reconnectBtn.disabled,false);
-  assert.equal(n.modelSelect.value,'grok-4.7');assert.equal(n.translateBtn.disabled,true);
+  assert.equal(n.modelSelect.value,'');assert.equal(n.translateBtn.disabled,true);
+  assert.equal(n.modelSelect.title,'grok-4.7');assert.equal(n.statusText.textContent,'已連線');
   assert.ok(Object.values(n).every(v=>!v.textContent.includes('unsafe')));
   const gate=deferred();opts.send=r=>r.action==='checkBridgeHealth'?gate.promise:undefined;
   const pending=n.reconnectBtn.fire('click');await tick();
@@ -128,4 +129,74 @@ test('M06 L09 a rejected preflight explicitly resumes the prior watching state',
   send({...status,runId,sessionId:null,state:'preparing',revision:2,isTranslating:true,isWatching:false});
   send({...status,revision:3,resumedFrom:runId});
   assert.equal(p.nodes.progressCard.classList.contains('hidden'),true);
+});
+
+test('Popup shows pairing, cloud and isolation risks and requires an explicit auto opt-in',async()=>{
+  const h=health();
+  h.clis.grok.model_source='fallback';
+  h.clis.agy={available:false,availability_code:'agy_stream_unsupported'};
+  const p=await popup({confirm:false,send:r=>r.action==='checkBridgeHealth'?{success:true,health:h}:undefined});
+  const n=p.nodes;
+  assert.match(n.securityNotice.textContent,/相容.*配對.*strict.*工具/);
+  assert.match(n.modelNotice.textContent,/內建/);
+  assert.ok(source('popup.html').includes('所選 CLI 可能再傳送到雲端 AI'));
+  n.autoTranslateSite.checked=true;
+  await n.autoTranslateSite.fire('change');
+  assert.equal(n.autoTranslateSite.checked,false);
+  assert.ok(!p.calls.some(x=>x.action==='updateOriginPolicy'));
+  await p.buttons[1].fire('click');
+  assert.match(n.cliUnavailableHint.textContent,/stream-json/);
+  assert.equal(n.translateBtn.disabled,true);
+  await p.buttons[0].fire('click');assert.equal(n.translateBtn.disabled,false);
+});
+test('Temporary model loss cannot overwrite stored preferences or silently change Fast',async()=>{
+  const h=health();
+  h.clis.grok.models.find(m=>m.effort==='low').fast=false;
+  h.clis.grok.models.find(m=>m.effort==='low').id='grok-4.7-low';
+  h.clis.grok.default_config.fast=false;
+  const p=await popup({send:r=>r.action==='checkBridgeHealth'?{success:true,health:h}:undefined});
+  const n=p.nodes;
+  assert.equal(n.translateBtn.disabled,true);
+  assert.match(n.cliUnavailableHint.textContent,/保留/);
+  assert.equal(p.saved.length,0);
+  await p.buttons[0].fire('click');await n.fastToggle.fire('click');
+  assert.equal(p.saved.at(-1).cliConfigs.grok.fast,true);
+  await p.buttons[2].fire('click');
+  n.modelSelect.value='grok-4.7';await n.modelSelect.fire('change');
+  assert.equal(p.saved.at(-1).cliConfigs.grok.fast,false);
+  assert.equal(n.translateBtn.disabled,false);
+});
+
+test('Fresh settings use a verified live combination without persisting a guessed preference',async()=>{
+  const {worker}=await import('./helpers.mjs');
+  const h=health();
+  h.clis.grok.default_config={model:'grok-4.7',effort:'high',fast:false};
+  const w=worker({},{health:h});
+  const p=await popup({send:r=>w.ui(r)});
+  assert.equal(p.nodes.effortSelect.value,'high');
+  assert.deepEqual(w.data.sync.cliConfigs,{});
+  assert.equal(p.saved.length,0);
+});
+
+test('Isolation failures identify an unavailable workspace or a strict no-tools policy',async()=>{
+  for(const [note,expected] of [['workspace_unavailable',/0700/],['verification_required',/已驗證.*工具/]]){
+    const h=health();
+    h.clis.grok={available:false,availability_code:'unsafe_cli_capability',capability_notes:[note]};
+    const p=await popup({send:r=>r.action==='checkBridgeHealth'?{success:true,health:h}:undefined});
+    assert.match(p.nodes.cliUnavailableHint.textContent,expected);
+    assert.equal(p.nodes.translateBtn.disabled,true);
+  }
+});
+
+test('Declining the website rule transfer discards the draft destination',async()=>{
+  const p=await popup({confirm:false,send:r=>r.action==='probeBridgeCandidate'?
+    {success:true,health:health(),validationId:uid(),autoRuleCount:2}:undefined});
+  p.nodes.bridgeUrl.value='http://localhost:8877';
+  await p.nodes.bridgeUrl.fire('input');
+  await p.nodes.applyBridgeBtn.fire('click');
+  assert.ok(!p.calls.some(r=>r.action==='commitBridgeCandidate'));
+  assert.equal(p.calls.at(-1).action,'discardBridgeDraft');
+  assert.match(p.nodes.bridgeFeedback.textContent,/已取消切換/);
+  assert.ok(p.nodes.footerEndpoint.textContent.includes('127.0.0.1'));
+  assert.equal(p.nodes.bridgeUrl.disabled,false);
 });

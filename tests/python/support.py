@@ -50,20 +50,24 @@ class Local(unittest.TestCase):
     def configure(self, **env):
         if hasattr(self, "jobs"):
             self.jobs.close()
-        cfg = load_config(dict({"BRIDGE_SANDBOX_DIR": str(self.path / "sandbox"),
-                                "BRIDGE_AGY_INPUT_MODE": "argv"}, **env))
+        cfg = load_config(dict({"BRIDGE_SANDBOX_DIR": str(self.path / "sandbox")}, **env))
         self.jobs = s.configure(cfg)
         self.cfg = cfg
 
     def fake(self, args, **kw):
         if not args[0].startswith("fake-") or kw.get("shell") is not False:
             raise AssertionError("Unexpected execution")
-        if args[1] == "models":
+        if args[1] == "--help":
+            text = "--input-format text, stream-json\n--output-format text, stream-json\n--print-timeout"
+        elif args[1] == "models":
             text = ("grok-4.7-low - Model\nclaude-5 - Other" if args[0] == "fake-grok"
                     else "gemini-test-low\tModel\nsolo\tStandalone")
         else:
             self.calls.append(args)
             text = self.answer() if callable(self.answer) else self.answer
+            if args[0] == "fake-gpt":
+                Path(args[args.index("-o")+1]).write_text(text)
+                text = "untrusted banner"
         return subprocess.CompletedProcess(args, 0, text, "")
 
     def listen(self):
@@ -78,8 +82,9 @@ class Local(unittest.TestCase):
             thread.start()
             self.addCleanup(thread.join, 2)
             self.addCleanup(self.http.shutdown)
+        self.port = self.http.server_port if self.http else self.cfg.port
         self.headers = {"X-Job-Key": secrets.token_urlsafe(32)}
-        self.body = {"engine": "gpt", "messages": [{"content": "synthetic"}]}
+        self.body = {"engine": "gpt", "messages": [{"role": "user", "content": "synthetic"}]}
 
     def connect(self):
         if self.http:
@@ -96,12 +101,19 @@ class Local(unittest.TestCase):
         return client
 
     def request(self, method="GET", path="/health", body=None, headers=None):
-        conn = http.client.HTTPConnection('127.0.0.1', 0, timeout=3)
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
         conn.sock = self.connect()
         try:
             if body is not None and not isinstance(body, bytes):
                 body = json.dumps(body).encode()
-            conn.request(method, path, body, headers or {})
+            headers = dict(headers or {})
+            if method == "POST":
+                headers.setdefault("Content-Type", "application/json")
+            try:
+                conn.request(method, path, body, headers)
+            except BrokenPipeError:
+                # An early header rejection may close before the body write.
+                pass
             response = conn.getresponse()
             raw = response.read()
             data = json.loads(raw) if raw and response.getheader("Content-Type", "").startswith("application/json") else raw

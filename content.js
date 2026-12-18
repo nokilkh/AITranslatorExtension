@@ -46,11 +46,18 @@ const IN_PAGE_TEXT = {
 
 const translationRecords = new Set(); // WeakRefs avoid pinning detached subtrees after Stop.
 const recordBySpan = new WeakMap();
-const fatalCodes = new Set(['authentication_required','origin_denied','origin_required','auth_error','invalid_model',
+const fatalCodes = new Set(['auth_rate_limited','agy_stream_unsupported','cli_output_too_large','response_too_large','authentication_required','origin_denied','origin_required','auth_error','invalid_model',
   'invalid_effort','invalid_fast','rate_limit','cli_not_found','unsafe_cli_capability','bridge_identity_mismatch',
   'bridge_profile_revoked','cancelled','job_expired','job_not_found','request_id_conflict','uncertain_job',
   'excluded_origin','no_store_unsupported','permission_required','auto_revoked','invalid_catalog']);
 const messages = {
+  agy_stream_unsupported:'請更新 AGY 至支援 stream-json 輸入、輸出及 --print-timeout 的版本。',
+  unsafe_cli_capability:'CLI 隔離檢查未通過。請檢查沙箱權限或改用已驗證的引擎。',
+  auth_rate_limited:'配對失敗次數過多，請稍候一分鐘再核對配對設定。',
+  permission_required:'橋接主機權限已移除，請在進階設定重新驗證並授權。',
+  invalid_catalog:'模型清單無可用組合，請重新偵測或切換引擎。',
+  response_too_large:'橋接回應過大，請減少每批段落數。',
+  cli_output_too_large:'CLI 輸出過大，請減少每批段落數。',
   authentication_required:'請在進階設定輸入配對 Token。',origin_denied:'請檢查 Bridge 允許嘅擴充功能 ID。',
   auth_error:'請先登入所選 CLI。',invalid_model:'請重新偵測模型並選擇可用組合。',rate_limit:'已達用量上限，請稍後再試。',
   cli_not_found:'請檢查所選 CLI 是否已安裝。',excluded_origin:'呢個網站已排除，請先喺進階設定解除。',
@@ -61,9 +68,9 @@ const messages = {
 let activeRun=null;
 let activeBilingualMode=false;
 let revision=0;
-let hoverTooltip=null;
+let hoverTooltip=null, tooltipTarget=null, tooltipTimer=null;
 const emptyStats=()=>({completedBatches:0,totalBatches:0,restoredCount:0,translatedCount:0,failedCount:0,
-  attempted:0,succeeded:0,unchanged:0,staleNodes:0});
+  sensitiveSkipped:0,attempted:0,succeeded:0,unchanged:0,staleNodes:0});
 const canDispatch=r=>!!r && r===activeRun && !r.cancelled;
 const busy=r=>['preparing','translating','translatingDynamic'].includes(r?.state);
 // Ordinary HTTP pages can expose getRandomValues without randomUUID.
@@ -123,7 +130,7 @@ function stop(restore=false) {
     notifyPopupProgress();
   }
 }
-window.addEventListener('pagehide',()=>stop());
+window.addEventListener('pagehide',()=>{hideOriginalText();stop();});
 chrome.runtime.onMessage.addListener((req,sender,respond)=>{
   if (sender.id!==chrome.runtime.id) return false;
   switch (req.action) {
@@ -203,10 +210,10 @@ async function startRun(trigger) {
     r.snapshot=Object.freeze(result.snapshot);
     activeBilingualMode=r.snapshot.bilingualMode;
     r.limiter=createConcurrencyLimiter(r.snapshot.parallelRequests);
-    const entries=collectEntries([document.body],r.snapshot);
+    const entries=collectEntries([document.body],r.snapshot,r.stats);
     if (!entries.length && trigger!=='auto') {
       terminateRun(r,'idle');
-      showToast(IN_PAGE_TEXT.noTranslatableText);
+      showToast(r.stats.sensitiveSkipped?'已略過 '+r.stats.sensitiveSkipped+' 段可能含敏感資料的文字。':IN_PAGE_TEXT.noTranslatableText);
       return;
     }
     startDynamicObserver(r);
@@ -242,9 +249,10 @@ function scheduleDynamicScan(r) {
   r.dynamicTimer=setTimeout(async()=>{
     if (!canDispatch(r) || busy(r)) return;
     try {
-      const entries=collectEntries(r.pending,r.snapshot);
+      const entries=collectEntries(r.pending,r.snapshot,r.stats);
       r.pending.clear();
       if (entries.length) await translateEntries(r,entries,true);
+      else notifyPopupProgress();
     } catch { terminateRun(r,'failed','invalid_response'); }
   },DYNAMIC_SCAN_DEBOUNCE_MS);
 }
@@ -273,14 +281,38 @@ function createVisibilityChecker() {
     return [...range.getClientRects()].some(rect=>rect.width>0 && rect.height>0);
   };
 }
-function collectEntries(roots,snapshot) {
+function collectEntries(roots,snapshot,stats) {
   const check=createVisibilityChecker(), entries=[], seen=new Set();
+  const sensitiveBlocks=new WeakMap();
+  const privateKeyNodes=new WeakSet();
+  // A PEM block can span siblings separated by line breaks or inline tags.
+  if (document.body.textContent.includes('PRIVATE KEY')) {
+    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+    let node,inKey=false;
+    while ((node=walker.nextNode())) {
+      const value=node.textContent;
+      if (/-----BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY-----/.test(value)) inKey=true;
+      if (inKey) privateKeyNodes.add(node);
+      if (/-----END (?:[A-Z0-9]+ ){0,4}PRIVATE KEY-----/.test(value)) inKey=false;
+    }
+  }
+  function sensitive(node,text) {
+    // Inline markup can split an address or assignment across several nodes.
+    const block=node.parentElement?.closest('p,li,td,th,dd,dt,figcaption,h1,h2,h3,h4,h5,h6');
+    if (block && !sensitiveBlocks.has(block)) sensitiveBlocks.set(block,hasSensitiveText(block.textContent));
+    return sensitiveBlocks.get(block) || hasSensitiveText(text);
+  }
   function add(node) {
     if (seen.has(node) || !node.isConnected) return;
     seen.add(node);
     const rawText=node.textContent;
     const text=rawText.trim();
-    if (!text || !meetsMinimumLength(text) || isIgnoredText(text) || (snapshot.skipChinese && isChineseText(text))
+    if (!text) return;
+    if (privateKeyNodes.has(node) || sensitive(node,text)) {
+      if (stats) stats.sensitiveSkipped++;
+      return;
+    }
+    if (!meetsMinimumLength(text) || isIgnoredText(text) || (snapshot.skipChinese && isChineseText(text))
         || isLikelyTargetLanguage(text,snapshot.targetLanguage) || !check(node)) return;
     const pos=rawText.indexOf(text);
     entries.push({node,rawText,text,prefix:rawText.slice(0,pos),suffix:rawText.slice(pos+text.length)});
@@ -300,6 +332,8 @@ function collectEntries(roots,snapshot) {
 function render(record) {
   const {span,prefix,text,suffix,translation}=record;
   span.classList.toggle('lm-bilingual',!!activeBilingualMode);
+  if (activeBilingualMode) span.removeAttribute('tabindex');
+  else span.setAttribute('tabindex','0');
   if (activeBilingualMode) {
     const original=document.createElement('span');
     original.className='lm-bilingual-original';
@@ -326,7 +360,11 @@ function releaseRecord(ref,record) {
   const {span}=record;
   recordBySpan.delete(span);
   span.removeEventListener('mouseenter',showOriginalText);
-  span.removeEventListener('mouseleave',hideOriginalText);
+  span.removeEventListener('mouseleave',deferTooltipClose);
+  span.removeEventListener('focusin',showOriginalText);
+  span.removeEventListener('focusout',deferTooltipClose);
+  if (tooltipTarget===span) hideOriginalText();
+  if (span.getAttribute('tabindex')==='0') span.removeAttribute('tabindex');
   span.classList.remove('lm-translated');
   span.classList.remove('lm-bilingual');
 }
@@ -371,7 +409,9 @@ function applyTranslationBatch(r,items,cached=false) {
     recordBySpan.set(span,record);
     translationRecords.add(new WeakRef(record));
     span.addEventListener('mouseenter',showOriginalText);
-    span.addEventListener('mouseleave',hideOriginalText);
+    span.addEventListener('mouseleave',deferTooltipClose);
+    span.addEventListener('focusin',showOriginalText);
+    span.addEventListener('focusout',deferTooltipClose);
     applied.add(item);
   }
   r.stats[cached?'restoredCount':'translatedCount']+=applied.size;
@@ -733,8 +773,9 @@ function accept(r,items) {
   r.stats.succeeded+=items.length;
   applyTranslationBatch(r,items);
   if (canDispatch(r) && r.snapshot.cachePolicy!=='no-store') {
-    const entries=items.map(({text,translation})=>({text,translation}));
-    ipc(r,'storeCachedTranslations',{entries}).catch(()=>{});
+    const entries=items.filter(item=>!hasSensitiveText(item.text) && !hasSensitiveText(item.translation))
+      .map(({text,translation})=>({text,translation}));
+    if (entries.length) ipc(r,'storeCachedTranslations',{entries}).catch(()=>{});
   }
 }
 
@@ -807,9 +848,17 @@ function showOriginalText(event) {
   const originalText = recordBySpan.get(target)?.text;
   if (!originalText) return;
 
+  clearTimeout(tooltipTimer);
+  if (tooltipTarget===target) return;
   hideOriginalText();
-
+  tooltipTarget=target;
   hoverTooltip = document.createElement('div');
+  hoverTooltip.id='lm-original-'+requestId();
+  hoverTooltip.setAttribute('role','tooltip');
+  target.setAttribute('aria-describedby',hoverTooltip.id);
+  hoverTooltip.addEventListener('mouseenter',()=>clearTimeout(tooltipTimer));
+  hoverTooltip.addEventListener('mouseleave',deferTooltipClose);
+  window.addEventListener('keydown',dismissTooltip,true);
   hoverTooltip.className = 'lm-hover-tooltip';
   hoverTooltip.textContent = originalText;
   document.body.appendChild(hoverTooltip);
@@ -833,8 +882,23 @@ function showOriginalText(event) {
   hoverTooltip.style.top = `${top}px`;
 }
 
+function dismissTooltip(event) {
+  if (event.key==='Escape') hideOriginalText();
+}
+function deferTooltipClose() {
+  clearTimeout(tooltipTimer);
+  tooltipTimer=setTimeout(()=>{
+    if (tooltipTarget && (document.activeElement===tooltipTarget || tooltipTarget.matches(':hover') ||
+        hoverTooltip.matches(':hover'))) return;
+    hideOriginalText();
+  },180);
+}
 function hideOriginalText() {
+  clearTimeout(tooltipTimer);
   if (hoverTooltip) {
+    window.removeEventListener('keydown',dismissTooltip,true);
+    if (tooltipTarget.getAttribute('aria-describedby')===hoverTooltip.id) tooltipTarget.removeAttribute('aria-describedby');
+    tooltipTarget=null;
     hoverTooltip.remove();
     hoverTooltip = null;
   }

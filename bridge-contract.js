@@ -1,6 +1,11 @@
 // Shared by the service worker and popup. Never injected into the page.
 (() => {
   'use strict';
+  const defaults = {
+    gpt: { model: 'gpt-6.3-astra', effort: 'low', fast: false },
+    agy: { model: 'gemini-4-neon', effort: 'low', fast: false },
+    grok: { model: 'grok-4.7', effort: 'low', fast: true }
+  };
   const service = 'ai-translator-cli-bridge';
   const engines = Object.freeze(['gpt', 'agy', 'grok']);
   const levels = ['low', 'medium', 'high'];
@@ -11,16 +16,17 @@
   const isLabel = x => typeof x === 'string' && x.trim().length && x.length <= 128 && !/[\x00-\x1f\x7f<>]/.test(x);
   const isBool = x => typeof x === 'boolean';
   const validLevels = a => Array.isArray(a) && new Set(a).size === a.length && a.every(e => levels.includes(e));
-  const fatal = new Set(['authentication_required','origin_denied','origin_required','auth_error','invalid_model',
+  const fatal = new Set(['auth_rate_limited','agy_stream_unsupported','cli_output_too_large','response_too_large',
+    'authentication_required','origin_denied','origin_required','auth_error','invalid_model',
     'invalid_effort','invalid_fast','rate_limit','cli_not_found','unsafe_cli_capability','bridge_identity_mismatch',
     'bridge_profile_revoked','cancelled','job_expired','job_not_found','request_id_conflict','uncertain_job',
     'excluded_origin','no_store_unsupported','permission_required','auto_revoked','invalid_catalog']);
   const retry = new Set(['overloaded','timeout','network_error','request_timeout','empty_output','cli_error']);
   const known = new Set([...fatal, ...retry, 'body_too_large','prompt_too_large','not_found','invalid_request',
-    'internal_error','offline','invalid_response','storage_error','validation_expired','invalid_url','legacy_confirmation']);
+    'internal_error','sensitive_content','unsupported_media_type','offline','invalid_response','storage_error','validation_expired','invalid_url','legacy_confirmation']);
   function normalizeBridgeError(status, error) {
     const httpStatus = Number.isInteger(status) && status >= 400 && status < 600 ? status : 0;
-    const forced = {401:'authentication_required',403:'origin_denied',429:'rate_limit'}[httpStatus];
+    const forced = {401:'authentication_required',403:'origin_denied',429:error?.code==='auth_rate_limited'?'auth_rate_limited':'rate_limit'}[httpStatus];
     const errorCode = forced || (known.has(error?.code) ? error.code :
       ({413:'prompt_too_large',503:'overloaded',504:'timeout'}[httpStatus] || 'invalid_response'));
     return {success:false, errorCode, httpStatus, retryable:retry.has(errorCode) && error?.retryable !== false,
@@ -99,47 +105,68 @@
     return {model, effort, fast:actual, effectiveModel:variant.id};
   }
 
+  function engineStatus(c) {
+    const allowed=['cli_not_found','unsafe_cli_capability','agy_stream_unsupported','invalid_catalog',
+      'timeout','overloaded','cli_error','cli_output_too_large'];
+    const flagged=name=>c?.[name]===true || (Array.isArray(c?.capability_notes) && c.capability_notes.includes(name));
+    return {availability_code:allowed.includes(c?.availability_code)?c.availability_code:null,
+      tools_disabled_verified:c?.tools_disabled_verified===true,
+      workspace_unavailable:flagged('workspace_unavailable'), verification_required:flagged('verification_required'),
+      tool_event_rejected:flagged('tool_event_rejected')};
+  }
+
+  function normalizeEngine(c,id,legacy) {
+    ensure(isObject(c) && (c.id === undefined || c.id === id) && isBool(c.available) && isBool(c.supports_fast)
+      && (c.label===undefined || isLabel(c.label)) && (c.subtitle===undefined || isLabel(c.subtitle))
+      && !(id === 'agy' && c.supports_fast) && (c.efforts === undefined || validLevels(c.efforts))
+      && Array.isArray(c.base_models) && c.base_models.length && c.base_models.length<=512
+      && Array.isArray(c.models) && c.models.length && c.models.length<=512
+      && isObject(c.default_config));
+    const bases = new Map();
+    for (const b of c.base_models) {
+      ensure(isObject(b) && isModel(id,b.id) && !bases.has(b.id) && isLabel(b.label)
+        && validLevels(b.efforts) && isBool(b.supports_fast) && (!b.supports_fast || c.supports_fast)
+        && (isBool(b.has_effort_suffix) || (legacy && b.has_effort_suffix === undefined)));
+      bases.set(b.id, {id:b.id, label:b.label, efforts:[...b.efforts], supports_fast:b.supports_fast,
+        has_effort_suffix:b.has_effort_suffix ?? (id !== 'gpt' && b.efforts.length > 0)});
+    }
+    const seen = new Set();
+    const models = c.models.map(m => {
+      ensure(isObject(m) && isModel(id,m.id) && !seen.has(m.id) && bases.has(m.base_model)
+        && (m.label === undefined || isLabel(m.label)));
+      seen.add(m.id);
+      const b = bases.get(m.base_model);
+      const {effort = '', fast = false} = m;
+      ensure(isBool(fast) && (!fast || b.supports_fast) && (!effort ? effort === '' : b.efforts.includes(effort)));
+      if (id === 'gpt') ensure(!effort && !fast && m.id === b.id);
+      else ensure(m.id === b.id + (effort ? '-' + effort : '') + (fast ? '-fast' : ''));
+      return {id:m.id, base_model:b.id, effort, fast};
+    });
+    const cli = {id, ...engineStatus(c), available:c.available, supports_fast:c.supports_fast, base_models:[...bases.values()], models,
+      model_source:['fallback','live','cache'].includes(c.model_source) ? c.model_source : ''};
+    for (const b of bases.values()) {
+      const policy = getVariantPolicy(cli,b.id,b.efforts[0] || '');
+      ensure((id!=='gpt' || b.efforts.length>0) && models.some(m=>m.base_model === b.id) && b.efforts.every(e=>policy.efforts.includes(e)));
+    }
+    const {model, effort, fast} = c.default_config;
+    ensure(bases.has(model) && typeof effort==='string' && isBool(fast));
+    cli.default_config = {model,effort,fast};
+    normalizeConfig(cli, cli.default_config, true);
+    return cli;
+  }
+
   function normalizeCatalog(clis, legacy = false) {
-    ensure(isObject(clis));
+    ensure(isObject(clis) && engines.some(id=>isObject(clis[id])));
     const result = {};
     for (const id of engines) {
-      const c = clis[id];
-      ensure(isObject(c) && (c.id === undefined || c.id === id) && isBool(c.available) && isBool(c.supports_fast)
-        && (c.label===undefined || isLabel(c.label)) && (c.subtitle===undefined || isLabel(c.subtitle))
-        && !(id === 'agy' && c.supports_fast) && (c.efforts === undefined || validLevels(c.efforts))
-        && Array.isArray(c.base_models) && c.base_models.length && Array.isArray(c.models) && c.models.length
-        && isObject(c.default_config));
-      const bases = new Map();
-      for (const b of c.base_models) {
-        ensure(isObject(b) && isModel(id,b.id) && !bases.has(b.id) && isLabel(b.label)
-          && validLevels(b.efforts) && isBool(b.supports_fast) && (!b.supports_fast || c.supports_fast)
-          && (isBool(b.has_effort_suffix) || (legacy && b.has_effort_suffix === undefined)));
-        bases.set(b.id, {id:b.id, label:b.label, efforts:[...b.efforts], supports_fast:b.supports_fast,
-          has_effort_suffix:b.has_effort_suffix ?? (id !== 'gpt' && b.efforts.length > 0)});
+      const c=clis[id];
+      try { result[id]=normalizeEngine(c,id,legacy); }
+      catch {
+        const status=engineStatus(c);
+        result[id]={id,...status,available:false,supports_fast:false,base_models:[],models:[],
+          availability_code:(c?.available===false && status.availability_code) || 'invalid_catalog',
+          model_source:'unavailable',default_config:{model:'',effort:'',fast:false}};
       }
-      const seen = new Set();
-      const models = c.models.map(m => {
-        ensure(isObject(m) && isModel(id,m.id) && !seen.has(m.id) && bases.has(m.base_model)
-          && (m.label === undefined || isLabel(m.label)));
-        seen.add(m.id);
-        const b = bases.get(m.base_model);
-        const {effort = '', fast = false} = m;
-        ensure(isBool(fast) && (!fast || b.supports_fast) && (!effort ? effort === '' : b.efforts.includes(effort)));
-        if (id === 'gpt') ensure(!effort && !fast && m.id === b.id);
-        else ensure(m.id === b.id + (effort ? '-' + effort : '') + (fast ? '-fast' : ''));
-        return {id:m.id, base_model:b.id, effort, fast};
-      });
-      const cli = {id, available:c.available, supports_fast:c.supports_fast, base_models:[...bases.values()], models,
-        model_source:['fallback','live','cache'].includes(c.model_source) ? c.model_source : ''};
-      for (const b of bases.values()) {
-        const policy = getVariantPolicy(cli,b.id,b.efforts[0] || '');
-        ensure(models.some(m=>m.base_model === b.id) && b.efforts.every(e=>policy.efforts.includes(e)));
-      }
-      const {model, effort, fast} = c.default_config;
-      ensure(bases.has(model) && typeof effort==='string' && isBool(fast));
-      cli.default_config = {model,effort,fast};
-      normalizeConfig(cli, cli.default_config, true);
-      result[id] = cli;
     }
     return result;
   }
@@ -202,7 +229,7 @@
     return {state, pollAfterMs:Math.max(500, Math.min(2000, Number.isInteger(data.poll_after_ms) ? data.poll_after_ms : 1000))};
   }
 
-  globalThis.BridgeContract = Object.freeze({service, engines, isObject, isUuid, isModel, ensure,
+  globalThis.BridgeContract = Object.freeze({service, engines, defaults, isObject, isUuid, isModel, ensure,
     normalizeBridgeUrl, buildEndpoint, normalizeCatalog, validateHealth, normalizeConfig,
     getVariantPolicy, normalizeBridgeError, validateJobResponse, validateCompletionResponse});
 })();

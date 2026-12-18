@@ -5,6 +5,8 @@ import re
 import shutil
 import subprocess
 import time
+import tempfile
+from unittest.mock import patch
 import os
 from pathlib import Path
 import signal
@@ -200,7 +202,7 @@ def frontend(passed_ids):
             and all(counts.get(k) == 0 for k in ("fail", "cancelled", "skipped", "todo")))
 
 
-if __name__ == "__main__":
+def main():
     started = time.monotonic()
     node_ids = set()
     privacy_ok = False
@@ -214,8 +216,18 @@ if __name__ == "__main__":
     sys.addaudithook(offline_only)
     signal.signal(signal.SIGALRM, timed_out)
     signal.alarm(60)
-    suite = unittest.defaultTestLoader.discover(str(root / "tests/python"))
-    result = unittest.TextTestRunner(verbosity=1, resultclass=OfflineResult).run(suite)
+    # Only synthetic CLI/account paths exist in the test filesystem. Keep all
+    # fixtures inside the checkout, with distinct temp, project and home roots.
+    from bridge import cli_runtime, runtime_config
+    with tempfile.TemporaryDirectory(dir=root, prefix=".offline-") as folder:
+        tree = Path(folder)
+        (tree / "tmp").mkdir(mode=0o700)
+        with patch.object(tempfile, "tempdir", str(tree / "tmp")), \
+             patch.object(Path, "home", return_value=tree / "home"), \
+             patch.object(runtime_config, "PROJECT", tree / "project"), \
+             patch.object(cli_runtime, "PROJECT", tree / "project"):
+            suite = unittest.defaultTestLoader.discover(str(root / "tests/python"))
+            result = unittest.TextTestRunner(verbosity=1, resultclass=OfflineResult).run(suite)
     signal.alarm(0)
     print(f"Python: {result.passed}/{result.testsRun} passed, {len(result.skipped)} skipped")
     print("Offline HTTP transports:", ", ".join(sorted(result.http_transports)))
@@ -236,3 +248,7 @@ if __name__ == "__main__":
     raise SystemExit(not (privacy_ok and frontend_ok and covered == REQUIRED and result.testsRun
                           and BRIDGE_IDS <= result.passed_ids and EXTENSION_IDS <= node_ids
                           and result.wasSuccessful() and result.passed == result.testsRun))
+
+
+if __name__ == "__main__":
+    main()

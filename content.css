@@ -23,7 +23,6 @@
   --lm-bilingual-bottom: 0.4em;
   --lm-bilingual-padding: 0.55em;
   --lm-bilingual-border-width: 2px;
-  --lm-bilingual-original-opacity: 0.72;
   --lm-progress-height: 7px;
   --lm-close-size: 26px;
   --lm-toast-icon: 18px;
@@ -78,7 +77,8 @@
 
 .lm-bilingual-original {
   display: block;
-  opacity: var(--lm-bilingual-original-opacity);
+  color: inherit;
+  margin-bottom: var(--lm-bilingual-gap);
 }
 
 .lm-bilingual-translation {
@@ -94,7 +94,7 @@
 .lm-hover-tooltip {
   position: fixed;
   z-index: var(--lm-z-top);
-  max-width: var(--lm-tooltip-max-width);
+  max-width: min(var(--lm-tooltip-max-width), 95vw);
   padding: var(--lm-space-sm) var(--lm-space);
   border: var(--lm-border-width) solid var(--lm-border);
   border-radius: var(--lm-radius-sm);
@@ -105,7 +105,10 @@
   line-height: var(--lm-line-height);
   overflow-wrap: break-word;
   box-shadow: var(--lm-shadow);
-  pointer-events: none;
+  pointer-events: auto;
+  box-sizing: border-box;
+  max-height: 45vh;
+  overflow: auto;
 }
 
 /* Progress panel and toast share the same Catppuccin Dark panel look. */
@@ -214,6 +217,12 @@
   color: var(--lm-text);
 }
 
+.lm-close-btn:active {
+  background-color: var(--lm-border);
+  transform: translateY(var(--lm-border-width));
+}
+
+.lm-translated:focus-visible,
 .lm-close-btn:focus-visible {
   outline: var(--lm-focus-width) solid var(--lm-accent);
   outline-offset: var(--lm-focus-offset);

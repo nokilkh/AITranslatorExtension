@@ -56,3 +56,59 @@ test('M08 M09 M10 changed whitespace and newly hidden ancestor block late paint'
   gate.resolve({success:true,state:'succeeded',translation:'translated'});await tick();
   assert.ok(inner.isConnected&&p.originals[0].isConnected);
 });
+
+test('Sensitive paragraphs stay out of every cache and translation message, including dynamic text',async()=>{
+  const marker='Q'.repeat(36);
+  const samples=['API_KEY='+marker,'token: '+marker,'Bearer '+marker,'sk-'+marker,'xai-'+marker,
+    'eyJ'+marker+'.eyJ'+marker+'.'+marker,'-----BEGIN '+'PRIVATE KEY-----\n'+marker+'\n-----END '+'PRIVATE KEY-----',
+    'Contact user'+'@example.test for details','https:'+'//test:'+marker+'@example.test',
+    'Cookie: sid='+marker,'password='+marker];
+  const p=page([...samples,'source article on basic '+'understanding of API keys and password policies']);
+  const parent=p.body.appendChild(new Element('p'));
+  p.add('Email us at test',parent);
+  p.add('@example.test now',parent.appendChild(new Element('b')));
+  await p.start();
+  assert.equal(p.status().sensitiveSkipped,samples.length+2);
+  assert.equal(p.posts().length,1);
+  assert.ok(p.posts()[0].text.includes('source article'));
+  p.mutate([p.add('client_secret='+marker)]); await p.advance(810);
+  assert.equal(p.status().sensitiveSkipped,samples.length+3);
+  assert.equal(p.posts().length,1);
+  const messages=JSON.stringify(p.calls);
+  assert.ok(!messages.includes(marker) && !messages.includes('@example.test'));
+});
+test('Keyboard and pointer can read, dismiss and reopen the original tooltip without stale ARIA',async()=>{
+  const p=page(['source article']);await p.start();
+  const span=p.body.querySelector('.lm-translated');
+  assert.equal(span.getAttribute('tabindex'),'0');
+  await span.fire('focusin');
+  const tip=p.body.querySelector('.lm-hover-tooltip');
+  assert.equal(tip.getAttribute('role'),'tooltip');
+  assert.equal(tip.textContent,'source article');
+  assert.equal(span.getAttribute('aria-describedby'),tip.id);
+  p.events.keydown({key:'Escape'});
+  assert.equal(span.getAttribute('aria-describedby'),null);
+  assert.equal(tip.isConnected,false);
+  await span.fire('mouseenter');await span.fire('mouseleave');
+  const next=p.body.querySelector('.lm-hover-tooltip');
+  await next.fire('mouseenter');await p.advance(200);
+  assert.ok(next.isConnected);
+  await next.fire('mouseleave');await p.advance(200);
+  assert.equal(next.isConnected,false);
+  await span.fire('focusin');await span.fire('focusout');await p.advance(200);
+  assert.equal(span.getAttribute('aria-describedby'),null);
+  p.message('setBilingualMode',{bilingualMode:true});
+  assert.equal(span.getAttribute('tabindex'),null);
+  p.message('restoreTranslation');
+  assert.equal(span.listeners.focusin,undefined);
+  assert.equal(p.body.childNodes[0],p.originals[0]);
+});
+
+test('Private key boundaries protect separate text nodes and leave the next article alone',async()=>{
+  const body='X'.repeat(60);
+  const p=page(['-----BEGIN '+'PRIVATE KEY-----', body, '-----END '+'PRIVATE KEY-----','source article']);
+  await p.start();
+  assert.equal(p.status().sensitiveSkipped,3);
+  assert.equal(p.posts().length,1);
+  assert.ok(!JSON.stringify(p.calls).includes(body));
+});

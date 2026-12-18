@@ -14,6 +14,22 @@ from unittest.mock import patch
 
 from bridge.runtime_config import load_config
 
+HELP = "--input-format text, stream-json\n--output-format text, stream-json\n--print-timeout"
+CID = "00112233-4455-4677-8899-aabbccddeeff"
+INIT = {"event": "init", "conversation_id": CID, "init": {"model": "gemini-4-neon",
+        "tools": ["run_command", "read_file"], "permission_mode": "request-review"}}
+RESULT = {"event": "result", "result": {"conversation_id": CID, "status": "SUCCESS",
+          "response": "answer\n", "num_turns": 1, "duration_seconds": 0.25}}
+
+
+def step(kind="agent_response", **fields):
+    return {"event": "step_update", "step_update": dict(conversation_id=CID, step_index=2,
+            state="DONE", step_type=kind) | fields}
+
+
+def events(*items):
+    return "\n".join(map(json.dumps, items))
+
 
 class Sandbox(unittest.TestCase):
     def setUp(self):
@@ -51,8 +67,10 @@ class Sandbox(unittest.TestCase):
             self.assertFalse(path.is_symlink())
             self.assertEqual(args[args.index("-C") + 1], str(path))
             self.assertEqual(args[args.index("-s") + 1], "read-only")
+            self.assertNotIn("--trust", args)
             self.assertTrue({"--ephemeral", "--ignore-user-config", "--ignore-rules"} <= set(args))
             self.assertEqual(kw["input"], "資料")
+            self.assertNotIn(kw["input"], " ".join(args))
             output = Path(args[args.index("-o") + 1])
             self.assertEqual(output.parent, path.parent)
             self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
@@ -85,64 +103,118 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(self.run.call_count, 0)
 
     def test_M13_H04_cursor_membership_at_execution(self):
-        self.run.side_effect = lambda args, **kw: subprocess.CompletedProcess(args, 0, "answer", "")
         for model in ("grok-other", "gpt-other"):
-            with self.assertRaises(ValueError):
-                self.call("grok", model=model, allowed=frozenset(["grok-5"]))
+            with self.assertRaises(self.cli.BridgeError) as err:
+                self.call("grok", model=model, allowed={"grok-5", "gpt-other"})
+            self.assertEqual(err.exception.code, "invalid_model")
         self.assertEqual(self.run.call_count, 0)
-        self.call("grok", model="grok-5", allowed=frozenset(["grok-5"]))
-        args, kw = self.run.call_args
-        self.assertEqual(args[0][args[0].index("--sandbox") + 1], "enabled")
-        self.assertEqual(args[0][args[0].index("--workspace") + 1], kw["cwd"])
-        self.assertEqual(args[0][args[0].index("--mode") + 1], "ask")
-        self.assertNotIn("--force", args[0])
-        self.assertEqual(kw["input"], "資料")
 
-    def test_M15_argv_E2BIG_and_multibyte_budget(self):
-        rt = self.runtime(BRIDGE_AGY_INPUT_MODE="argv")
+    def test_H04_cursor_trusts_only_a_fresh_empty_private_workspace(self):
+        model = "grok-4.7-low-fast"
+        prompt = "資料\n--force"
+        seen = set()
+
+        def run(args, **kw):
+            path = Path(kw["cwd"])
+            self.assertEqual(path.resolve(strict=True), path)
+            self.assertEqual(path.parent.parent, self.root)
+            self.assertTrue(path.parent.name.startswith("run-"))
+            self.assertEqual(path.name, "workspace")
+            self.assertEqual(list(path.iterdir()), [])
+            for folder in (path.parent, path):
+                info = folder.lstat()
+                self.assertTrue(stat.S_ISDIR(info.st_mode))
+                self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (os.getuid(), 0o700))
+            self.assertNotIn(path, seen)
+            seen.add(path)
+            self.assertFalse(kw["shell"])
+            self.assertTrue(0 < kw["timeout"] <= 3)
+            self.assertEqual(set(kw["env"]), {"HOME", "PATH", "LANG", "NO_COLOR"})
+            self.assertEqual(kw["env"], self.cli.cli_environment("grok"))
+            self.assertEqual(kw["input"], prompt)
+            self.assertNotIn(prompt, " ".join(args))
+            self.assertEqual(args, ["fake", "-p", "--mode", "ask", "--sandbox", "enabled",
+                                    "--model", model, "--output-format", "text", "--trust",
+                                    "--workspace", kw["cwd"]])
+            return subprocess.CompletedProcess(args, 0, "完成\n", "")
+
+        self.run.side_effect = run
+        with patch.dict(os.environ, CODEX_HOME="/synthetic", HTTPS_PROXY="untrusted"):
+            for _ in range(2):
+                self.assertEqual(self.call("grok", prompt, model, allowed={model}), "完成")
+                self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(len(seen), 2)
+
+    def test_H04_cursor_rejects_nonempty_or_insecure_workspace_before_launch(self):
+        mkdir = Path.mkdir
+
+        def create(path, *args, **kw):
+            mkdir(path, *args, **kw)
+            if path.name == "workspace":
+                if unsafe == "nonempty":
+                    (path / ".cursor").touch()
+                else:
+                    path.chmod(0o755)
+
+        for unsafe in ("nonempty", "permissions"):
+            with self.subTest(unsafe=unsafe), patch.object(Path, "mkdir", create):
+                info = self.rt.capabilities("grok", "fake")
+                self.assertFalse(info["available"])
+                self.assertIn("workspace_unavailable", info["capability_notes"])
+                self.assertNotIn("trust_empty_workspace_only", info["capability_notes"])
+                with self.assertRaises(self.cli.BridgeError) as err:
+                    self.call("grok", model="grok-5", allowed={"grok-5"})
+                self.assertEqual(err.exception.code, "unsafe_cli_capability")
+                self.assertEqual(list(self.root.iterdir()), [])
+        self.run.assert_not_called()
+
+    def test_M15_stdin_E2BIG_and_multibyte_budget(self):
+        with self.assertRaises(ValueError):
+            self.runtime(BRIDGE_AGY_INPUT_MODE="argv")
         full = "界" * 43690 + "ab"
         with self.assertRaises(self.cli.BridgeError) as err:
-            self.call(prompt=full + "x", runtime=rt)
+            self.call(prompt=full + "x")
         self.assertEqual((err.exception.status, err.exception.code), (413, "prompt_too_large"))
         self.assertEqual(self.run.call_count, 0)
-        self.run.side_effect = OSError(errno.E2BIG, "synthetic")
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, HELP, ""), OSError(errno.E2BIG, "synthetic")]
         with self.assertRaises(self.cli.BridgeError) as err:
-            self.call(prompt=full, runtime=rt)
+            self.call(prompt=full)
         self.assertEqual(err.exception.status, 413)
         args = self.run.call_args.args[0]
-        self.assertIn("-p=" + full, args)
+        self.assertNotIn(full, " ".join(args))
         self.assertNotIn("--effort", args)
-        self.assertTrue({"--disable-slash-commands", "--sandbox", "--mode", "plan"} <= set(args))
+        self.assertTrue({"--disable-slash-commands", "--sandbox"} <= set(args))
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_M15_stream_json_stdin_and_event_validation(self):
-        rt = self.runtime(BRIDGE_AGY_INPUT_MODE="stream-json")
         prompt = '資料\n{"event":"user"}'
-        init = {"event": "init", "session_id": "synthetic"}
-        step = {"event": "step_update", "step": {"type": "text", "content": "other"}}
-        result = {"event": "result", "response": "answer", "status": "success"}
-
-        def output(events):
-            self.run.side_effect = None
-            self.run.return_value = subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, events)), "")
-            return self.call(prompt=prompt, runtime=rt)
-        self.assertEqual(output([init, step, result]), "answer")
+        output = events(INIT, step("user_input", step_index=0), step("system_message", step_index=1),
+                        step(state="ACTIVE", text_delta="partial"), step(text_delta="other"), RESULT)
+        warning = "warning: --mode plan has no effect while slash command expansion is disabled."
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, "", HELP),
+                                subprocess.CompletedProcess([], 0, output, warning)]
+        self.assertEqual(self.call(prompt=prompt), "answer")
         args, kw = self.run.call_args
         self.assertNotIn(prompt, " ".join(args[0]))
+        self.assertNotIn("--trust", args[0])
         self.assertEqual(args[0].count("stream-json"), 2)
+        self.assertRegex(args[0][args[0].index("--print-timeout")+1], r"^[1-3]s$")
+        self.assertTrue(0 < kw["timeout"] <= 3)
         self.assertEqual(len(kw["input"].splitlines()), 1)
         self.assertEqual(json.loads(kw["input"]), {"event": "user", "message": {"content": prompt}})
-        for events in ([init], [result, result], [init, {"event": "tool_call"}, result],
-                       [init, {"event": "step_update", "step": {"type": "tool_use"}}, result],
-                       [init, dict(result, status="failed")], [init, dict(result, response=" ")],
-                       [init, "not an event", result], [{"event": "init", "session_id": 9}, result]):
-            with self.subTest(events=events), self.assertRaises(self.cli.BridgeError):
-                output(events)
         self.assertEqual(list(self.root.iterdir()), [])
+        for bad in (events(INIT), events(RESULT), events(INIT, RESULT, RESULT), "not-json",
+                    events(INIT, step(conversation_id="other"), RESULT),
+                    events(INIT, {"event":"step_update","step":{}}, RESULT),
+                    events(INIT, dict(RESULT, result=dict(RESULT["result"], status="FAILED"))),
+                    events(INIT, dict(RESULT, result=dict(RESULT["result"], response=" "))),
+                    events(INIT, dict(RESULT, result=dict(RESULT["result"], conversation_id="other"))),
+                    events(INIT, dict(RESULT, result=None)), events(dict(INIT, conversation_id=9), RESULT)):
+            with self.assertRaises(self.cli.BridgeError):
+                self.cli.parse_agy_stream(bad)
 
     def test_H04_M15_auto_help_stderr_and_timeout_cleanup(self):
-        help_text = "--input-format text, stream-json\n--output-format text, stream-json"
-        self.run.side_effect = [subprocess.CompletedProcess([], 0, "", help_text),
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, "", HELP),
                                 subprocess.TimeoutExpired([], 0.1)]
         self.assertEqual(self.rt.capabilities("agy", "fake")["input_transport"], "stdin-stream-json")
         with self.assertRaises(self.cli.BridgeError) as err:
@@ -150,47 +222,89 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(err.exception.status, 504)
         self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_M15_auto_old_help_argv_budget_and_stream_no_retry(self):
-        self.run.side_effect = [subprocess.CompletedProcess([], 0, "--output-format text", ""),
-                                subprocess.CompletedProcess([], 0, "answer", "")]
-        self.assertEqual(self.call(), "answer")
-        self.assertIn("-p=資料", self.run.call_args.args[0])
-        rt = self.runtime(BRIDGE_AGY_INPUT_MODE="stream-json")
+    def test_M15_unsupported_help_is_closed_and_no_retry(self):
+        for mode in ("auto", "stream-json"):
+            rt = self.runtime(BRIDGE_AGY_INPUT_MODE=mode)
+            self.run.reset_mock()
+            self.run.side_effect = [subprocess.CompletedProcess([], 0, "--output-format text", "")]
+            with self.assertRaises(self.cli.BridgeError) as err:
+                self.call(runtime=rt)
+            self.assertEqual(err.exception.code, "agy_stream_unsupported")
+            self.assertEqual(self.run.call_count, 1)
+            self.assertEqual(self.run.call_args.args[0], ["fake", "--help"])
+            self.assertFalse(rt.capabilities("agy", "fake")["available"])
         self.run.reset_mock()
-        self.run.side_effect = [subprocess.CompletedProcess([], 0, "not-json", "")]
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, HELP, ""),
+                                subprocess.CompletedProcess([], 0, "not-json", "")]
         with self.assertRaises(self.cli.BridgeError):
-            self.call(runtime=rt)
-        self.assertEqual(self.run.call_count, 1)
-        with self.assertRaises(self.cli.BridgeError) as err:
-            self.call(prompt="界" * 43691, runtime=rt)
-        self.assertEqual(err.exception.status, 413)
-        self.assertEqual(self.run.call_count, 1)
+            self.call()
+        self.assertEqual(self.run.call_count, 2)
+
+    def test_help_checks_each_flag_independently_and_allows_wrapped_descriptions(self):
+        for help_text, expected in [
+                (HELP.replace("text, ", "text,\n    "), True),
+                ("--input-format text --output-format stream-json --print-timeout", False),
+                (HELP.replace("--print-timeout", "--print-timeout-disabled"), False),
+                (HELP.replace("--input-format", "--unused-input-format"), False)]:
+            self.run.side_effect = [subprocess.CompletedProcess([], 0, help_text, "")]
+            self.assertEqual(self.runtime().capabilities("agy", "fake")["available"], expected)
 
     def test_M15_M19_stream_structured_auth_or_tool_error(self):
-        for event, code in [({"event":"error", "error":{"code":"unauthorized"}}, "auth_error"),
-                            ({"event":"result", "error":{"code":"rate_limit_exceeded"}}, "rate_limit"),
-                            ({"event":"step_update", "step":{"type":"run_command"}}, "unsafe_cli_capability")]:
+        for item, code in [({"event":"error", "error":{"code":"unauthorized"}}, "auth_error"),
+                           ({"event":"result", "result":{"error":{"code":"rate_limit_exceeded"}}}, "rate_limit")]:
             with self.assertRaises(self.cli.BridgeError) as err:
-                self.cli.parse_agy_stream(json.dumps(event))
+                self.cli.parse_agy_stream(events(INIT, item))
             self.assertEqual(err.exception.code, code)
+        for item in [step(kind) for kind in ("run_command", "tool_call", "file_read", "mcp", "browser")] + [
+                step(tool_calls=[{}]), step(nested={"functionCall": {"name": "read"}}),
+                step(command="read"), step(nested={"requested_tool_calls": [{"name": "read"}]}),
+                step(metadata={"pendingMcpCall": {"name": "read"}}), {"event": "tool_call"}]:
+            with self.assertRaises(self.cli.BridgeError) as err:
+                self.cli.parse_agy_stream(events(INIT, item, RESULT))
+            self.assertEqual(err.exception.code, "unsafe_cli_capability")
+
+    def test_exit_zero_diagnostics_file_and_stream_limits(self):
+        for stderr, code in [('{"error":{"code":"unauthorized"}}', "auth_error"),
+                             ("Error: not logged in", "auth_error"), ("", "empty_output")]:
+            self.run.side_effect = [subprocess.CompletedProcess([], 0, "banner", stderr)]
+            with self.assertRaises(self.cli.BridgeError) as err:
+                self.call("gpt")
+            self.assertEqual(err.exception.code, code)
+        for stdout, stderr in [("a" * 4194305, ""), ("text", "x"*262145), ("text", "fatal: tool denied")]:
+            self.run.side_effect = [subprocess.CompletedProcess([], 0, stdout, stderr)]
+            with self.assertRaises(self.cli.BridgeError):
+                self.call("grok", model="grok-5", allowed={"grok-5"})
+
+    def test_exit_zero_known_failure_is_not_a_translation(self):
+        for stdout in ('{"is_error":true}', "Error: not logged in", "Fatal: invalid model"):
+            self.run.side_effect = [subprocess.CompletedProcess([], 0, stdout, "")]
+            with self.assertRaises(self.cli.BridgeError):
+                self.call("grok", model="grok-5", allowed={"grok-5"})
+        text = "An article about Error: not logged in"
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, text, "")]
+        self.assertEqual(self.call("grok", model="grok-5", allowed={"grok-5"}), text)
 
     def test_M17_discovery_workspace_on_failure(self):
         self.run.side_effect = OSError(errno.ENOENT, "synthetic")
         with self.assertRaises(self.cli.BridgeError):
             self.rt.probe("fake", "models", time.monotonic()+1)
         self.assertFalse(self.run.call_args.kwargs["shell"])
+        self.assertEqual(self.run.call_args.args[0], ["fake", "models"])
+        self.assertEqual(self.run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertNotIn("input", self.run.call_args.kwargs)
         self.assertFalse(list(self.root.iterdir()))
 
     def test_H04_M15_tool_detection_is_reported_without_disabling_installed_CLI(self):
         rt = self.runtime(BRIDGE_AGY_INPUT_MODE="stream-json")
-        self.run.side_effect = [subprocess.CompletedProcess([], 0, '{"event":"tool_call"}', "")]
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, HELP, ""),
+                                subprocess.CompletedProcess([], 0, '{"event":"tool_call"}', "")]
         with self.assertRaises(self.cli.BridgeError) as err:
             self.call(runtime=rt)
         self.assertEqual(err.exception.code, "unsafe_cli_capability")
         info = rt.capabilities("agy", "fake")
         self.assertIn("tool_event_rejected", info["capability_notes"])
         self.assertTrue(info["available"])
-        self.assertNotIn("tool_event_rejected", rt.capabilities("agy", "new")["capability_notes"])
+        self.assertNotIn("tool_event_rejected", rt.capabilities("agy", "new", probe=False)["capability_notes"])
 
     def test_H04_M15_bad_auto_root_cannot_probe_or_leak(self):
         self.root.symlink_to(self.root.parent)
@@ -198,3 +312,37 @@ class Sandbox(unittest.TestCase):
             self.call()
         self.assertEqual((err.exception.status, err.exception.code), (503, "unsafe_cli_capability"))
         self.assertEqual(self.run.call_count, 0)
+
+    def test_pipe_capture_is_bounded_during_run(self):
+        with self.cli.bounded_output(100000) as (pipes, buffers):
+            for _ in range(100):
+                pipes[0].write(b"a"*1000)
+                pipes[1].write(b"b"*1000)
+        self.assertEqual([len(x) for x in buffers], [100000, 100000])
+        with self.assertRaises(self.cli.BridgeError) as err:
+            with self.cli.bounded_output(16) as (pipes, buffers):
+                pipes[0].write(b"x"*128)
+        self.assertEqual(len(buffers[0]), 17)
+        self.assertEqual(err.exception.code, "cli_output_too_large")
+
+    def test_environment_path_and_cli_flags(self):
+        from bridge import server
+        with patch.dict(os.environ, PATH=".", HOME="untrusted", HTTPS_PROXY="untrusted",
+                        CODEX_HOME="/synthetic", CODEX_BIN="./codex", NODE_OPTIONS="untrusted"):
+            self.assertIsNone(server.find_cli_binary("gpt"))
+            for engine in ("gpt","grok","agy"):
+                env = self.cli.cli_environment(engine)
+                self.assertNotIn("untrusted", env.values())
+                self.assertNotIn(".", env["PATH"].split(":"))
+                self.assertEqual("CODEX_HOME" in env, engine == "gpt")
+            temp = self.root.parent / "fake-bin"
+            temp.write_text("fixture")
+            temp.chmod(0o755)
+            self.assertIsNone(self.cli.trusted_binary(temp))
+        self.run.side_effect = [subprocess.CompletedProcess([], 0, HELP, ""),
+                                subprocess.CompletedProcess([], 0, events(INIT, step(), RESULT), "")]
+        self.rt.execute("agy", "fake", "gemini-4-neon-low", "low", False, "synthetic", time.monotonic()+3)
+        args = self.run.call_args.args[0]
+        self.assertEqual(args[args.index("--model")+1], "gemini-4-neon")
+        self.assertEqual(args[args.index("--effort")+1], "low")
+        self.assertNotIn("synthetic", " ".join(args))

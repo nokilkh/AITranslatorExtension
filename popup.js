@@ -3,65 +3,8 @@
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8787';
 const DEFAULT_ENGINE = 'grok';
 const DEFAULT_TARGET_LANGUAGE = 'Traditional Chinese';
-const DEFAULT_CLI_CATALOG = {
-  gpt: {
-    id: 'gpt',
-    label: 'GPT CLI',
-    subtitle: 'Codex CLI',
-    available: true,
-    supports_fast: true,
-    efforts: ['low', 'medium', 'high'],
-    default_config: { model: 'gpt-6.2-astra', effort: 'low', fast: false },
-    base_models: [
-      { id: 'gpt-6.2-astra', label: 'gpt-6.2-astra' },
-      { id: 'gpt-6.2-sol', label: 'gpt-6.2-sol' },
-      { id: 'gpt-6.1-terra', label: 'gpt-6.1-terra' },
-      { id: 'gpt-6.1-sol', label: 'gpt-6.1-sol' },
-      { id: 'gpt-6-astra', label: 'gpt-6-astra' },
-      { id: 'gpt-6-sol', label: 'gpt-6-sol' },
-      { id: 'gpt-6-luna', label: 'gpt-6-luna' },
-      { id: 'gpt-5.6-luna', label: 'gpt-5.6-luna' }
-    ]
-  },
-  agy: {
-    id: 'agy',
-    label: 'AGY CLI',
-    subtitle: 'Antigravity CLI',
-    available: true,
-    supports_fast: false,
-    efforts: ['low', 'medium', 'high'],
-    default_config: { model: 'gemini-4-neon', effort: 'low', fast: false },
-    base_models: [
-      { id: 'gemini-4-neon', label: 'gemini-4-neon' },
-      { id: 'gemini-4-carbon', label: 'gemini-4-carbon' },
-      { id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen' },
-      { id: 'claude-sonnet-5-5', label: 'claude-sonnet-5-5' },
-      { id: 'claude-opus-5-5', label: 'claude-opus-5-5' }
-    ]
-  },
-  grok: {
-    id: 'grok',
-    label: 'Grok CLI',
-    subtitle: 'Cursor CLI',
-    available: true,
-    supports_fast: true,
-    efforts: ['low', 'medium', 'high'],
-    default_config: { model: 'grok-4.7', effort: 'low', fast: true },
-    base_models: [
-      { id: 'grok-4.7', label: 'grok-4.7' },
-      { id: 'cursor-grok-4.6', label: 'grok-4.6' },
-      { id: 'cursor-grok-4.5', label: 'grok-4.5' }
-    ]
-  }
-};
-
-function defaultConfigsMap() {
-  return {
-    gpt: { ...DEFAULT_CLI_CATALOG.gpt.default_config },
-    agy: { ...DEFAULT_CLI_CATALOG.agy.default_config },
-    grok: { ...DEFAULT_CLI_CATALOG.grok.default_config }
-  };
-}
+const CLI_NAMES = {gpt:'Codex CLI', agy:'Antigravity CLI', grok:'Cursor CLI'};
+const CLOUD_NOTICE = '網頁文字會交給 Bridge，所選 CLI 可能再傳送到雲端 AI。請勿翻譯敏感網頁。';
 
 const EFFORT_LABELS = {
   low: 'Low',
@@ -93,6 +36,14 @@ document.addEventListener('DOMContentLoaded',async()=>{
   };
   const tabMessage=(action,data={})=>chrome.tabs.sendMessage(activeTabId,{action,...data},{documentId});
   const errors={
+    agy_stream_unsupported:'請更新 AGY 至支援 stream-json 輸入、輸出及 --print-timeout 的版本，再重新偵測。',
+    unsafe_cli_capability:'隔離檢查未通過。請檢查沙箱目錄權限或改用已驗證的引擎。',
+    auth_rate_limited:'配對失敗次數過多，請等一分鐘，核對擴充功能 ID 與 Token 後再試。',
+    cli_output_too_large:'CLI 輸出過大，請減少每批段落數。',
+    response_too_large:'Bridge 回應過大，請檢查服務或減少每批段落數。',
+    cli_error:'CLI 探測失敗，請檢查安裝及登入狀態，再重新偵測。',
+    timeout:'CLI 探測逾時，請稍後重新偵測。',
+    overloaded:'Bridge 正忙，請稍後重新偵測。',
     invalid_url:'請輸入本機 HTTP 或遠端 HTTPS 位址，移除帳密、查詢參數及片段。',
     permission_required:'未獲此主機權限，請確認位址後再驗證。',
     origin_denied:'嚴格模式拒絕連線，請將本擴充功能 ID 加入 Bridge 允許清單。',
@@ -101,7 +52,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
     invalid_catalog:'模型清單格式有誤，請更新 Bridge 後重新偵測。',
     invalid_model:'請重新偵測模型並選擇可用組合。',
     invalid_fast:'請重新選擇模型的 Fast 設定。',
-    bridge_identity_mismatch:'橋接服務身份不符，請檢查位址。',
+    bridge_identity_mismatch:'橋接服務或認證設定有變，請核對位址，再按「驗證並套用」。',
     bridge_profile_revoked:'橋接或私隱設定已更改，請重新翻譯。',
     rate_limit:'用量已達上限，請稍後再試。',
     auth_error:'請先登入所選 CLI。',cli_not_found:'找不到所選 CLI，請檢查安裝。',
@@ -125,50 +76,75 @@ document.addEventListener('DOMContentLoaded',async()=>{
     const {model,fast}=C.normalizeConfig(cli,{...cfg,effort,fast:!!cfg.fast});
     return {model,effort,fast};
   }
+  function preference(engine) {
+    const cli=health?.clis[engine];
+    return cliConfigs[engine] || (cli?.available && cli.default_config) || C.defaults[engine];
+  }
+  function usable(cli,cfg) {
+    if (!cli?.available || !cfg) return false;
+    try { C.normalizeConfig(cli,cfg,true); return true; }
+    catch { return false; }
+  }
   function renderModelControls() {
     const engine=activeEngine;
     const cli=health?.clis[engine];
-    const cfg=cliConfigs[engine] || DEFAULT_CLI_CATALOG[engine].default_config;
+    const cfg=preference(engine);
+    const valid=usable(cli,cfg);
     const policy=cli && C.getVariantPolicy(cli,cfg.model,cfg.effort);
-    const info=DEFAULT_CLI_CATALOG[engine];
     for (const btn of segmentButtons) {
       const key=btn.dataset.engine;
       const selected=key===engine;
       btn.setAttribute('aria-checked',String(selected));
       btn.tabIndex=selected?0:-1;
       btn.classList.toggle('cli-missing',connected && !health?.clis[key].available);
-      btn.title=DEFAULT_CLI_CATALOG[key].subtitle;
+      btn.title=CLI_NAMES[key];
     }
-    $('modelLabel').textContent='模型（'+info.subtitle+'）';
+    $('modelLabel').textContent='模型（'+CLI_NAMES[engine]+'）';
     $('modelControls').className='model-controls '+(engine==='agy'?'cols-2':'cols-3');
-    const models=cli?.base_models || [{id:cfg.model,label:cfg.model}];
-    modelSelect.replaceChildren(...models.map(m=>option(m.id,m.label)));
-    modelSelect.value=cfg.model;
+    const models=cli?.base_models || [];
+    const choices=models.map(m=>option(m.id,m.label));
+    if (!valid) {
+      const placeholder=option('',cli?.available?'請重新選擇':'暫時無法使用');
+      placeholder.disabled=true;
+      choices.unshift(placeholder);
+    }
+    modelSelect.replaceChildren(...choices);
+    modelSelect.value=valid?cfg.model:'';
     modelSelect.title=cfg.model;
-    modelSelect.disabled=!cli;
+    modelSelect.disabled=!cli?.available;
     const efforts=policy?.efforts || [cfg.effort];
     effortSelect.replaceChildren(...efforts.map(e=>option(e,EFFORT_LABELS[e] || '—')));
     effortSelect.value=cfg.effort;
-    effortSelect.disabled=efforts.length<2;
+    effortSelect.disabled=!valid || efforts.length<2;
     hide(fastToggle,engine==='agy');
-    fastToggle.disabled=!policy?.canToggle;
+    fastToggle.disabled=!valid || !policy?.canToggle;
     fastToggle.setAttribute('aria-checked',String(cfg.fast));
     fastToggle.title=policy?.canToggle?'切換 Fast 模式':cfg.fast?'此組合只支援 Fast':'此組合不支援 Fast';
-    const effective=policy?.valid?C.normalizeConfig(cli,cfg).effectiveModel:cfg.model;
+    const effective=valid?C.normalizeConfig(cli,cfg,true).effectiveModel:cfg.model;
     const badge=$('modelBadge');
-    badge.textContent=engine==='gpt'?cfg.effort+(cfg.fast?' · Fast':''):effective.replace(/^cursor-/,'');
+    badge.textContent=!valid?'—':engine==='gpt'?cfg.effort+(cfg.fast?' · Fast':''):effective.replace(/^cursor-/,'');
     badge.title=effective;
     const unavailable=$('cliUnavailableHint');
-    unavailable.textContent=!cli?.available?'未偵測到此 CLI，請切換引擎或檢查安裝。':'此模型組合不可用，請選擇其他模型。';
-    hide(unavailable,!connected || (cli?.available && policy?.valid));
+    if (cli?.available) unavailable.textContent='已保留原有偏好。這個組合暫時不可用，請重新偵測或另選模型。';
+    else if (cli?.workspace_unavailable) unavailable.textContent='無法建立隔離工作區。請檢查暫存目錄下的沙箱是否由目前帳戶擁有，權限須為 0700。';
+    else if (cli?.verification_required) unavailable.textContent='Bridge 只允許已驗證停用工具的引擎。目前三款 CLI 均未通過這項驗證。';
+    else unavailable.textContent=describe({errorCode:cli?.availability_code},errors.cli_not_found);
+    hide(unavailable,!connected || valid);
+    $('modelNotice').textContent=connected && cli?.model_source==='fallback'?'正使用內建清單，未確認帳戶支援。':'';
+    const warnings=[];
+    if (connected && health.auth.mode==='compatible' && !health.auth.token_required)
+      warnings.push('相容模式未要求配對，其他本機程式可能使用你的額度。建議在進階設定查看 strict 配對方法。');
+    if (connected && !cli?.tools_disabled_verified)
+      warnings.push('未能確認 CLI 已完全停用工具。');
+    if (cli?.tool_event_rejected) warnings.push('曾偵測到工具操作，已拒收該回應。');
+    $('securityNotice').textContent=warnings.join(' ');
   }
 
   function renderActionState() {
     const p=pageState, busy=p.isTranslating, watching=p.isWatching && !busy;
-    const cli=health?.clis[activeEngine], cfg=cliConfigs[activeEngine];
+    const cli=health?.clis[activeEngine], cfg=preference(activeEngine);
     const unsupported=!cacheEnabled.checked && health && !health.capabilities.cache_no_store;
-    const enabled=documentId && !excluded && connected && !loading && !dirty && cli?.available && cfg &&
-      C.getVariantPolicy(cli,cfg.model,cfg.effort).valid && !unsupported;
+    const enabled=documentId && !excluded && connected && !loading && !dirty && usable(cli,cfg) && !unsupported;
     const percent=p.totalBatches?Math.min(100,Math.round(100*p.completedBatches/p.totalBatches)):0;
     $('connectionStatus').className='status-pill '+(busy?'translating':loading?'checking':connected?'connected':'error');
     $('statusText').textContent=busy?'翻譯中 '+percent+'%':loading?'連線中…':connected?'已連線':'未連線';
@@ -179,6 +155,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
     $('progressBar').setAttribute('aria-valuenow',String(percent));
     $('progressBarFill').style.width=percent+'%';
     $('progressSubtext').textContent='快取 '+(p.restoredCount||0)+' 段 · 新譯 '+(p.translatedCount||0)+' 段';
+    $('sensitiveNotice').textContent=p.sensitiveSkipped?'已略過 '+p.sensitiveSkipped+' 段可能含敏感資料的文字。':'';
     $('watchingNotice').textContent=watching?((p.hasTranslations?'正在監聽新內容':'等待新內容')+
       (p.failedCount?' · '+p.failedCount+' 段未能翻譯':'')):'';
     hide($('translateBtn'),p.hasTranslations || busy || watching);
@@ -217,8 +194,9 @@ document.addEventListener('DOMContentLoaded',async()=>{
     const base=C.normalizeBridgeUrl(profile?.baseUrl);
     $('footerEndpoint').textContent=base.valid?base.hostLabel+base.basePath+(base.isRemote?' · 遠端 Bridge':' · 本機 Bridge'):'尚未驗證橋接服務';
     $('footerEndpoint').title=profile?.baseUrl || '';
-    $('pairingStatus').textContent=(paired?'本次瀏覽器工作階段已配對。':'')+
-      (health?.auth.mode==='strict'?'嚴格模式，請確認 Bridge 已允許本擴充功能 ID。':'');
+    $('pairingStatus').textContent=connected?
+      (health.auth.mode==='strict'?'嚴格模式。':'相容模式。')+
+      (health.auth.token_required && paired?'本次瀏覽器工作階段已配對。':'Bridge 未要求 Token，來源限制無法驗證本機程式身份。'):'';
     $('forgetBridgeToken').disabled=!paired || loading;
     const draft=C.normalizeBridgeUrl(bridgeUrl.value);
     bridgeUrl.setAttribute('aria-invalid',String(!draft.valid));
@@ -271,7 +249,14 @@ document.addEventListener('DOMContentLoaded',async()=>{
       const validated=C.validateHealth(result.health);
       if (commit) {
         bridgeUrl.disabled=token.disabled=true;
-        const saved=await ipc('commitBridgeCandidate',{validationId:result.validationId});
+        const confirmAutoRules=!!result.autoRuleCount && window.confirm('現有 '+result.autoRuleCount+
+          ' 條網站自動翻譯規則會將文字傳至 '+candidate.baseUrl+'，並可能交給雲端 AI。確認套用到這些網站？');
+        if (result.autoRuleCount && !confirmAutoRules) {
+          await ipc('discardBridgeDraft');
+          $('bridgeFeedback').textContent='已取消切換，網站規則仍沿用原有 Bridge。';
+          return;
+        }
+        const saved=await ipc('commitBridgeCandidate',{validationId:result.validationId,confirmAutoRules});
         if (seq!==sequence) return;
         profile=saved.profile;
         paired=saved.paired;
@@ -279,15 +264,10 @@ document.addEventListener('DOMContentLoaded',async()=>{
         token.value='';
         dirty=false;
       }
-      const configs={};
-      for (const key of C.engines) configs[key]=chooseConfig(validated.clis[key],cliConfigs[key]);
-      const changed=JSON.stringify(configs)!==JSON.stringify(cliConfigs);
-      cliConfigs=configs;
       health=validated;
       connected=true;
       $('bridgeFeedback').className='settings-note';
       $('bridgeFeedback').textContent=commit?'已驗證並套用。':'';
-      if (changed) await savePreferences({cliConfigs},false);
       if (feedback && seq===sequence) showToast(refresh?'已更新模型清單。':'已驗證現用連線。','success');
     } catch(error) {
       if (seq!==sequence) return;
@@ -350,8 +330,8 @@ document.addEventListener('DOMContentLoaded',async()=>{
   }
   function changeConfig(patch) {
     const cli=health?.clis[activeEngine];
-    if (!cli) return;
-    cliConfigs[activeEngine]=chooseConfig(cli,{...cliConfigs[activeEngine],...patch});
+    if (!cli?.available) return;
+    cliConfigs[activeEngine]=chooseConfig(cli,{...preference(activeEngine),...patch});
     renderModelControls();
     renderActionState();
     return savePreferences({cliConfigs});
@@ -382,8 +362,9 @@ document.addEventListener('DOMContentLoaded',async()=>{
   }
   async function updatePolicy(change) {
     let confirmed=false;
-    if (change.auto && scope.value==='host') {
-      confirmed=window.confirm('允許 '+new URL(origin).hostname+' 所有 HTTP、HTTPS 及連接埠自動翻譯？不包括其他子網域。');
+    if (change.auto) {
+      const site=scope.value==='host'?new URL(origin).hostname+' 所有 HTTP、HTTPS 及連接埠（不包括其他子網域）':origin;
+      confirmed=window.confirm(CLOUD_NOTICE+' 每次瀏覽 '+site+' 時都自動傳送文字作翻譯？');
       if (!confirmed) return renderPolicy();
     }
     try {
@@ -454,7 +435,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
       catch {
         const target={tabId:tab.id,documentIds:[documentId]};
         await chrome.scripting.insertCSS({target,files:['content.css']});
-        await chrome.scripting.executeScript({target,files:['content.js']});
+        await chrome.scripting.executeScript({target,files:['sensitive-text.js','content.js']});
         status=await tabMessage('getTranslationStatus');
       }
       applyPageState(status);
@@ -473,7 +454,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
     const data=await ipc('getPopupSettings',{origin});
     const prefs=data.prefs;
     activeEngine=C.engines.includes(prefs.cliEngine)?prefs.cliEngine:DEFAULT_ENGINE;
-    cliConfigs={...defaultConfigsMap(),...prefs.cliConfigs};
+    cliConfigs={...prefs.cliConfigs};
     profile=data.profile;
     paired=data.paired;
     bridgeUrl.value=profile?.baseUrl || data.candidateUrl || DEFAULT_BRIDGE_URL;
@@ -522,7 +503,7 @@ document.addEventListener('DOMContentLoaded',async()=>{
   $('refreshModelsBtn').addEventListener('click',()=>reconnect(true));
   modelSelect.addEventListener('change',()=>changeConfig({model:modelSelect.value}));
   effortSelect.addEventListener('change',()=>changeConfig({effort:effortSelect.value}));
-  fastToggle.addEventListener('click',()=>changeConfig({fast:!cliConfigs[activeEngine].fast}));
+  fastToggle.addEventListener('click',()=>changeConfig({fast:!preference(activeEngine).fast}));
   $('targetLanguage').addEventListener('change',()=>savePreferences({targetLanguage:$('targetLanguage').value}));
   $('skipChinese').addEventListener('change',()=>savePreferences({skipChinese:$('skipChinese').checked}));
   $('bilingualMode').addEventListener('change',async()=>{

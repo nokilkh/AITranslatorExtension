@@ -18,13 +18,13 @@ import json
 import errno
 import os
 import re
-import shutil
+import stat
 import socket
 import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -36,20 +36,22 @@ if __package__:
     from .management_health import management_socket
     from .safe_log import LOGGER, log_dir, make_handler, safe_log
     from .runtime_config import BridgeError, SERVICE, load_config, normalize_error
-    from .cli_runtime import CliRuntime, GROK_MODEL_PATTERN, fingerprint as _cli_fingerprint, remaining
+    from .cli_runtime import (CliRuntime, GROK_MODEL_PATTERN, MAX_CATALOG, SYSTEM_PATH,
+                               fingerprint as _cli_fingerprint, remaining, trusted_binary)
 else:
     import jobs, agent_manager
     from management_health import management_socket
     from safe_log import LOGGER, log_dir, make_handler, safe_log
     from runtime_config import BridgeError, SERVICE, load_config, normalize_error
-    from cli_runtime import CliRuntime, GROK_MODEL_PATTERN, fingerprint as _cli_fingerprint, remaining
+    from cli_runtime import (CliRuntime, GROK_MODEL_PATTERN, MAX_CATALOG, SYSTEM_PATH,
+                               fingerprint as _cli_fingerprint, remaining, trusted_binary)
 
 ALLOWED_EFFORTS = ("low", "medium", "high")
 MODEL_ID_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$")
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
-_EFFORT_SUFFIXES = ("xhigh", "medium", "high", "low", "max", "none")
-_SKIPPED_EFFORTS = frozenset({"xhigh", "max", "none"})
+_EFFORT_SUFFIXES = ("xhigh", "medium", "high", "low", "max", "none", "ultra", "persistent")
+_SKIPPED_EFFORTS = frozenset({"xhigh", "max", "none", "ultra", "persistent"})
 
 
 ENGINE_SPECS: dict[str, dict[str, Any]] = {
@@ -61,7 +63,7 @@ ENGINE_SPECS: dict[str, dict[str, Any]] = {
         "supports_fast": True,
         "efforts": list(ALLOWED_EFFORTS),
         "default_config": {
-            "model": "gpt-6.2-astra",
+            "model": "gpt-6.3-astra",
             "effort": "low",
             "fast": False,
         },
@@ -71,6 +73,7 @@ ENGINE_SPECS: dict[str, dict[str, Any]] = {
             "codex",
         ],
         "base_models": [
+            {"id": "gpt-6.3-astra", "label": "gpt-6.3-astra"},
             {"id": "gpt-6.2-astra", "label": "gpt-6.2-astra"},
             {"id": "gpt-6.2-sol", "label": "gpt-6.2-sol"},
             {"id": "gpt-6.1-terra", "label": "gpt-6.1-terra"},
@@ -149,10 +152,17 @@ MODEL_DISCOVERY_LOCK = threading.Lock()
 MODEL_DISCOVERY_STATE = {}
 MODEL_DISCOVERY_INFLIGHT = {}
 REGISTRY = None
+MAX_MODELS = 512
+MAX_MESSAGES = 64
+AUTH_FAILURES = {status: deque(maxlen=10) for status in (401, 403)}
+AUTH_LOCK = threading.Lock()
 
 
 def configure(config):
     global CONFIG, RUNTIME, REGISTRY, DEFAULT_ENGINE, HTTP_INFLIGHT_SEM
+    with AUTH_LOCK:
+        for failures in AUTH_FAILURES.values():
+            failures.clear()
     CONFIG = config
     RUNTIME = CliRuntime(config)
     REGISTRY = jobs.Registry(config, complete)
@@ -168,23 +178,19 @@ def configure(config):
 
 def find_cli_binary(engine_id: str) -> str | None:
     spec = ENGINE_SPECS[engine_id]
-    env_bin = os.environ.get(spec["env_bin"], "").strip()
-    if env_bin and Path(env_bin).is_file() and os.access(env_bin, os.X_OK):
-        return os.path.abspath(env_bin)
-
-    for candidate in spec["bin_candidates"]:
-        if os.path.sep in candidate:
-            if Path(candidate).is_file() and os.access(candidate, os.X_OK):
-                return candidate
-        else:
-            found = shutil.which(candidate)
-            if found and Path(found).is_file() and os.access(found, os.X_OK):
-                return os.path.abspath(found)
-    return None
+    if spec["env_bin"] in os.environ:
+        return trusted_binary(os.environ[spec["env_bin"]])
+    local, name = spec["bin_candidates"]
+    paths = [local]
+    if engine_id == "agy":
+        paths.append(Path.home() / "Library/Application Support/Antigravity/bin" / name)
+    paths.extend(Path(folder) / name for folder in SYSTEM_PATH.split(":"))
+    return next((path for candidate in paths if (path := trusted_binary(candidate))), None)
 
 
 def codex_models_cache_path() -> Path:
-    return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "models_cache.json"
+    home = os.environ.get("CODEX_HOME", "")
+    return (Path(home) if os.path.isabs(home) else Path.home() / ".codex") / "models_cache.json"
 
 
 def strip_cli_decorations(text: str) -> str:
@@ -225,7 +231,7 @@ def split_fast_and_effort(raw_id: str) -> tuple[str, str | None, bool]:
     return base, effort, is_fast
 
 
-def _grok_version_key(label: str) -> tuple[int, ...]:
+def _version_key(label: str) -> tuple[int, ...]:
     match = re.search(r"(\d+(?:\.\d+)*)", label or "")
     if not match:
         return (0,)
@@ -245,9 +251,17 @@ def _allowed_efforts_from_levels(model: dict[str, Any]) -> list[str]:
                 continue
             if name in ALLOWED_EFFORTS:
                 found.add(name)
-    if "supported_reasoning_levels" not in model:
-        return list(ALLOWED_EFFORTS)
     return [effort for effort in ALLOWED_EFFORTS if effort in found]
+
+
+def _supports_fast(model):
+    if "supports_fast" in model:
+        return model["supports_fast"] is True
+    for field in ("service_tiers", "additional_speed_tiers"):
+        tiers = model.get(field)
+        if isinstance(tiers, list) and "fast" in tiers:
+            return True
+    return False
 
 
 def parse_gpt_models_payload(payload: Any) -> list[dict[str, Any]]:
@@ -260,6 +274,8 @@ def parse_gpt_models_payload(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_models, list):
         return []
 
+    if len(raw_models) > MAX_MODELS:
+        raise BridgeError("invalid_catalog")
     ranked: list[tuple[float, int, str]] = []
     for idx, model in enumerate(raw_models):
         if not isinstance(model, dict):
@@ -267,7 +283,8 @@ def parse_gpt_models_payload(payload: Any) -> list[dict[str, Any]]:
         if model.get("visibility") == "hide":
             continue
         slug = model.get("slug")
-        if not isinstance(slug, str) or not MODEL_ID_PATTERN.fullmatch(slug):
+        if (not isinstance(slug, str) or not MODEL_ID_PATTERN.fullmatch(slug)
+                or split_fast_and_effort(slug)[1] in _SKIPPED_EFFORTS):
             continue
         priority = model.get("priority")
         if isinstance(priority, bool) or not isinstance(priority, (int, float)):
@@ -288,7 +305,7 @@ def parse_gpt_models_payload(payload: Any) -> list[dict[str, Any]]:
                 "id": slug,
                 "label": slug,
                 "efforts": _allowed_efforts_from_levels(model),
-                "supports_fast": True,
+                "supports_fast": _supports_fast(model),
                 "has_effort_suffix": False,
                 "variant_ids": {},
             }
@@ -298,7 +315,10 @@ def parse_gpt_models_payload(payload: Any) -> list[dict[str, Any]]:
 
 def parse_agy_models_output(stdout: str) -> list[dict[str, Any]]:
     grouped: OrderedDict[str, dict[str, Any]] = OrderedDict()
-    for raw_line in (stdout or "").splitlines():
+    lines = (stdout or "").splitlines()
+    if len(lines) > MAX_MODELS:
+        raise BridgeError("invalid_catalog")
+    for raw_line in lines:
         line = strip_cli_decorations(raw_line).strip()
         if "\t" not in line:
             continue
@@ -348,7 +368,10 @@ def parse_agy_models_output(stdout: str) -> list[dict[str, Any]]:
 
 def parse_grok_models_output(stdout: str) -> list[dict[str, Any]]:
     grouped: OrderedDict[str, dict[str, Any]] = OrderedDict()
-    for raw_line in (stdout or "").splitlines():
+    lines = (stdout or "").splitlines()
+    if len(lines) > MAX_MODELS:
+        raise BridgeError("invalid_catalog")
+    for raw_line in lines:
         line = strip_cli_decorations(raw_line).strip()
         if not line:
             continue
@@ -388,13 +411,20 @@ def parse_grok_models_output(stdout: str) -> list[dict[str, Any]]:
     models = list(grouped.values())
     for entry in models:
         entry["efforts"] = [effort for effort in ALLOWED_EFFORTS if effort in entry["efforts"]]
-    models.sort(key=lambda item: _grok_version_key(str(item.get("label") or "")), reverse=True)
+    models.sort(key=lambda item: _version_key(str(item.get("label") or "")), reverse=True)
     return models
 
 
 def _load_codex_models_payload() -> Any:
-    with codex_models_cache_path().open("r", encoding="utf-8") as handle:
-        return json.load(handle)
+    fd = os.open(codex_models_cache_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_CATALOG:
+            raise BridgeError("invalid_catalog")
+        data = handle.read(MAX_CATALOG + 1)
+        if len(data) > MAX_CATALOG:
+            raise BridgeError("invalid_catalog")
+        return json.loads(data.decode("utf-8"))
 
 
 def fallback_base_models(engine_id: str) -> list[dict[str, Any]]:
@@ -426,7 +456,7 @@ def _discover(engine, deadline, check):
         return parse_gpt_models_payload(_load_codex_models_payload())
     binary = find_cli_binary(engine)
     if not binary:
-        return []
+        raise BridgeError("cli_not_found")
     text = RUNTIME.probe(binary, "models", deadline, check)
     return (parse_agy_models_output if engine == "agy" else parse_grok_models_output)(text)
 
@@ -435,10 +465,16 @@ def _refresh(engine, fingerprint, event, previous, deadline, check):
     try:
         try:
             models = _discover(engine, deadline, check)
-        except Exception:
+        except BridgeError as exc:
+            models = [] if exc.code in ("invalid_catalog", "cli_output_too_large") else None
+        except FileNotFoundError:
+            models = None
+        except (ValueError, RecursionError, OverflowError, TypeError):
             models = []
+        except OSError:
+            models = None
         now = time.monotonic()
-        if models:
+        if models is not None:
             state = dict(source="live", updated_at=int(time.time()), verified=now)
         elif previous and previous["source"] == "live" and now - previous["verified"] < 86400:
             state = dict(previous)
@@ -448,8 +484,7 @@ def _refresh(engine, fingerprint, event, previous, deadline, check):
             state = dict(source="fallback", updated_at=None, verified=0)
         # An explicit incompatible GPT list must not turn into the permissive fallback.
         allowed = [m for m in models if engine != "gpt" or m["efforts"]]
-        blocked = frozenset(m["id"] for m in models if engine == "gpt" and not m["efforts"])
-        state.update(base_models=allowed, all_models=models, blocked=blocked,
+        state.update(base_models=allowed, all_models=models,
                      fingerprint=fingerprint, fetched_at=now)
         with MODEL_DISCOVERY_LOCK:
             if MODEL_DISCOVERY_INFLIGHT.get(engine) is event:
@@ -512,8 +547,16 @@ def public_base_model(bm: dict[str, Any]) -> dict[str, Any]:
 
 def _default(engine, models):
     default = dict(ENGINE_SPECS[engine]["default_config"])
-    preferred = os.environ.get(f"BRIDGE_{engine.upper()}_DEFAULT_MODEL", default["model"])
-    selected = next((m for m in models if m["id"] == preferred or m["label"] == preferred), models[0])
+    configured = os.environ.get(f"BRIDGE_{engine.upper()}_DEFAULT_MODEL")
+    preferred = configured or default["model"]
+    if engine == "gpt" and not configured:
+        astra = [m for m in models if re.fullmatch(r"gpt-\d+(?:\.\d+)*-astra", m["id"])]
+        if astra:
+            return max(astra, key=lambda m: _version_key(m["id"])), default
+    selected = next((m for m in models if m["id"] == preferred or m["label"] == preferred), None)
+    if configured and not selected:
+        raise BridgeError("invalid_model")
+    selected = selected or models[0]
     return selected, default
 
 
@@ -614,25 +657,26 @@ def _select(engine, state, raw, effort, fast):
     base, suffix, suffix_fast = (raw, None, False) if bm else split_fast_and_effort(raw)
     if not bm:
         bm = next((m for m in models if m["id"] == base), None)
-    prefixes = ("gpt-", "o3", "o4", "codex") if engine == "gpt" else ("gemini-", "claude-")
-    if (base in state.get("blocked", ()) or raw in state.get("blocked", ())
-            or not bm and not base.lower().startswith(prefixes)):
+    if not bm:
         raise BridgeError("invalid_model")
     if suffix in _SKIPPED_EFFORTS or (suffix and effort is not None and suffix != effort):
         raise BridgeError("invalid_effort")
-    if suffix_fast and fast is False or engine == "agy" and (suffix_fast or fast):
+    if (suffix_fast and fast is False) or ((suffix_fast or fast) and not bm["supports_fast"]):
         raise BridgeError("invalid_fast")
-    options = bm["efforts"] if bm else ALLOWED_EFFORTS
-    if engine == "agy" and ((bm and not options) or effort == "" and (not bm or "" in bm["variant_ids"])):
-        if suffix or effort:
-            raise BridgeError("invalid_effort")
-        return base, "", False, frozenset()
+    options = bm["efforts"]
+    if engine == "agy":
+        if not options or (not suffix and effort in (None, "") and "" in bm["variant_ids"]):
+            if suffix or effort or bm["variant_ids"].get("") != base:
+                raise BridgeError("invalid_effort")
+            return base, "", False, frozenset()
     if not options or effort == "":
         raise BridgeError("invalid_effort")
     level = effort or suffix or options[0]
     if level not in options:
         raise BridgeError("invalid_effort")
-    model = base if engine == "gpt" else f"{base}-{level}"
+    model = base if engine == "gpt" else bm["variant_ids"].get(level)
+    if not model:
+        raise BridgeError("invalid_model")
     return model, level, bool(fast or suffix_fast), frozenset()
 
 
@@ -675,24 +719,26 @@ def _cli_info(engine, refresh):
     binary = find_cli_binary(engine)
     capability = RUNTIME.capabilities(engine, binary)
     spec = ENGINE_SPECS[engine]
-    try:
-        if not capability["available"]:
-            raise BridgeError("cli_not_found")
-        state = get_engine_models(engine, force_refresh=refresh)
-    except BridgeError:
-        state = dict(base_models=fallback_base_models(engine), source="fallback", updated_at=None)
-    models = state["base_models"]
+    source, updated_at, model, public, expanded = "unavailable", None, "", [], []
     dc = {"model": "", "effort": "", "fast": False}
-    model = ""
-    if models:
-        model, effort, fast, _ = _select(engine, state, "", None, None)
-        dc.update(model=_default(engine, models)[0]["id"], effort=effort, fast=fast)
+    if capability["available"]:
+        try:
+            state = get_engine_models(engine, force_refresh=refresh)
+            models = state["base_models"]
+            if not models or len(models) > MAX_MODELS:
+                raise BridgeError("invalid_catalog")
+            model, effort, fast, _ = _select(engine, state, "", None, None)
+            public = [public_base_model(bm) for bm in models]
+            expanded = list_expanded_models(engine, models)
+            dc.update(model=_default(engine, models)[0]["id"], effort=effort, fast=fast)
+            source, updated_at = state["source"], state["updated_at"]
+        except Exception:
+            capability.update(available=False, availability_code="invalid_catalog")
+            model, public, expanded = "", [], []
     return {**capability, "id": engine, "label": spec["label"], "subtitle": spec["subtitle"],
             "supports_fast": spec["supports_fast"], "efforts": list(spec["efforts"]),
-            "default_config": dc, "default_model": model,
-            "base_models": [public_base_model(bm) for bm in models],
-            "model_source": state["source"], "models_updated_at": state["updated_at"],
-            "models": list_expanded_models(engine, models)}
+            "default_config": dc, "default_model": model, "base_models": public,
+            "model_source": source, "models_updated_at": updated_at, "models": expanded}
 
 
 def discover_clis(force_refresh=False):
@@ -701,10 +747,27 @@ def discover_clis(force_refresh=False):
         return dict(zip(ENGINE_SPECS, infos))
 
 
+# Mirror sensitive-text.js for direct API clients and the in-memory LRU.
+SENSITIVE_PATTERNS = (
+    re.compile(r"""[^\s@<>]@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*\.[a-z]{2,63}\b""", re.ASCII | re.I),
+    re.compile(r"""-----\s*(?:BEGIN|END) (?:[A-Z0-9]+ ){0,4}PRIVATE KEY\s*-----""", re.ASCII | re.I),
+    re.compile(r"""\b(?:sk-[\w-]{16,}|xai-[\w-]{24,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AIza[\w-]{30,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[\w-]{16,})""", re.ASCII),
+    re.compile(r"""\b(?:bearer|authorization:\s*basic)\s+[a-z0-9._~+/=-]{12,}""", re.ASCII | re.I),
+    re.compile(r"""\beyJ[\w-]{6,}\.eyJ[\w-]{6,}\.[\w-]{8,}""", re.ASCII),
+    re.compile(r"""\b[a-z][\w+.-]{0,24}://[^\s/:@]+:[^\s/@]+@""", re.ASCII | re.I),
+    re.compile(r"""\b(?:set-cookie|cookie)["']?\s*:\s*["']?[\w.-]+=[^;\s"']{6,}""", re.ASCII | re.I),
+    re.compile(r"""(?:\b(?:[\w-]{1,48}[_-])?(?:api[ _-]?key|(?:access|refresh|auth|session|id)[ _-]?token|token|(?:client[ _-]?)?secret|access[ _-]?key|password|passwd|pwd|authorization|cookie)|密碼|密码|密鑰|密钥)["']?\s*[:=：]\s*["']?[^\s"'<>;,]{6,}""", re.ASCII | re.I),
+)
+
+
+def sensitive_text(text):
+    return any(pattern.search(text) for pattern in SENSITIVE_PATTERNS)
+
+
 def extract_text_content(content):
     if isinstance(content, str):
         return content
-    if not isinstance(content, list):
+    if not isinstance(content, list) or len(content) > 256:
         raise BridgeError()
     parts = []
     for item in content:
@@ -723,12 +786,19 @@ def parse_completion_request(body, *, allow_stream):
     if type(stream) is not bool or stream and not allow_stream:
         raise BridgeError()
     messages = body.get("messages")
-    if not isinstance(messages, list) or not messages:
+    scope = body.get("cache_scope")
+    if scope is not None and (not isinstance(scope, str) or not re.fullmatch("[0-9a-f]{64}", scope)):
+        raise BridgeError()
+    if not isinstance(messages, list) or not 1 <= len(messages) <= MAX_MESSAGES:
         raise BridgeError()
     for message in messages:
-        if (not isinstance(message, dict) or not isinstance(message.get("role", "user"), str)
-                or not extract_text_content(message.get("content")).strip()):
+        if not isinstance(message, dict) or message.get("role") not in ("system", "user", "assistant"):
             raise BridgeError()
+        text = extract_text_content(message.get("content"))
+        if not text.strip():
+            raise BridgeError()
+        if sensitive_text(text):
+            raise BridgeError("sensitive_content")
     if body.get("model") is not None and not isinstance(body["model"], str):
         raise BridgeError()
     if "temperature" in body and type(body["temperature"]) not in (float, int):
@@ -781,7 +851,7 @@ def build_prompt(messages: list[dict[str, Any]]) -> str:
         text = extract_text_content(msg.get("content", "")).strip()
         if not text:
             continue
-        if role in ("system", "developer"):
+        if role == "system":
             system_parts.append(text)
         elif role == "assistant":
             dialogue_parts.append(f"[Assistant]\n{text}")
@@ -817,7 +887,9 @@ def complete(body, ticket):
     fmt = body.get("input_format", "plain")
     count = body.get("segment_count")
     policy = body.get("cache_policy", "default")
-    key = jobs.digest(["guardrail-v1", fmt, count, engine, model, level, fast, prompt])
+    scope = [CONFIG.auth.mode, CONFIG.auth.digest is not None, CONFIG.auth.allow_no_origin,
+             ticket.origin, body.get("cache_scope")]
+    key = jobs.digest(["guardrail-v1", scope, fmt, count, engine, model, level, fast, prompt])
     binary = find_cli_binary(engine)
 
     def run(check, start):
@@ -825,7 +897,7 @@ def complete(body, ticket):
                                allowed=allowed, check=check, start=start, timings=timings)
 
     def valid(text):
-        return fmt == "plain" or validate_tagged_output(text, count)
+        return not sensitive_text(text) and (fmt == "plain" or validate_tagged_output(text, count))
 
     text, cache = REGISTRY.translate(ticket, key, policy, run, valid, timings)
     ticket.check()
@@ -859,7 +931,10 @@ def health(refresh=False):
                 capabilities=dict(jobs_v1=True, job_cancel=True, job_idempotency=True,
                                   cache_no_store=True, cache_refresh=True, tagged_batch_v1=True),
                 auth=dict(mode=CONFIG.auth.mode, token_required=CONFIG.auth.digest is not None,
-                          allow_no_origin=CONFIG.auth.allow_no_origin),
+                          allow_no_origin=CONFIG.auth.allow_no_origin,
+                          unpaired_compatible=CONFIG.auth.mode == "compatible" and CONFIG.auth.digest is None,
+                          recommendation="strict_with_extension_ids_and_token"),
+                tools_disabled_verified=False,
                 limits=dict(max_body_bytes=CONFIG.max_body_bytes, agy_max_prompt_bytes=CONFIG.agy_max_prompt_bytes,
                             job_result_ttl_sec=CONFIG.job_result_ttl_sec, max_jobs=CONFIG.max_jobs), clis=clis)
 
@@ -873,7 +948,7 @@ def model_list(refresh):
             items.append({**item, "prefixed_id": engine + "/" + item["id"], "object": "model",
                           "created": int(time.time()), "owned_by": spec["owned_by"], "engine": engine,
                           "cli": engine, "group": spec["label"], "subtitle": spec["subtitle"],
-                          "available": clis[engine]["available"]})
+                          "model_source": clis[engine]["model_source"], "available": clis[engine]["available"]})
         groups[engine] = items
     return {"object": "list", "groups": groups, "data": [m for items in groups.values() for m in items]}
 
@@ -1009,6 +1084,31 @@ class BridgeHandler(BaseHTTPRequestHandler):
         return values[0] if values else None
 
     def _authorize(self):
+        host = (self._one("Host") or "").lower()
+        port = getattr(self.server, "server_port", CONFIG.port)
+        valid = {f"{name}:{port}" for name in ("localhost", "127.0.0.1", "[::1]")}
+        if port == 80:
+            valid.update(("localhost", "127.0.0.1", "[::1]"))
+        if host not in valid:
+            raise BridgeError()
+        # Loopback clients share a small fixed budget. Reject guesses before
+        # comparison and keep invalid origins from exhausting the bearer budget.
+        with AUTH_LOCK:
+            now = time.monotonic()
+            for failures in AUTH_FAILURES.values():
+                while failures and now - failures[0] >= 60:
+                    failures.popleft()
+            try:
+                self._check_credentials()
+            except BridgeError as exc:
+                failures = AUTH_FAILURES.get(exc.status)
+                if failures is not None:
+                    if len(failures) == failures.maxlen:
+                        raise BridgeError("auth_rate_limited") from None
+                    failures.append(now)
+                raise
+
+    def _check_credentials(self):
         origin = self._one("Origin", "origin_denied")
         if not CONFIG.auth.permits(origin):
             raise BridgeError("origin_required" if origin is None else "origin_denied")
@@ -1021,6 +1121,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if requested is not None and not {x.strip().lower() for x in requested.split(",")} <= {
                     name.lower() for name in CORS_HEADERS}:
                 raise BridgeError()
+        elif CONFIG.auth.digest is not None and len(AUTH_FAILURES[401]) == AUTH_FAILURES[401].maxlen:
+            raise BridgeError("auth_rate_limited")
         elif not CONFIG.auth.accepts(self._one("Authorization", "authentication_required")):
             raise BridgeError("authentication_required")
 
@@ -1064,7 +1166,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def _post(self, size):
         if self.route not in ("chat", "jobs"):
             raise BridgeError("not_found")
-        ticket = jobs.Ticket(self.t0, self.t0 + CONFIG.timeout_sec)
+        media = self._one("Content-Type", "unsupported_media_type") or ""
+        if not re.fullmatch(r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?', media.strip(), re.I):
+            raise BridgeError("unsupported_media_type")
+        ticket = jobs.Ticket(self.t0, self.t0 + CONFIG.timeout_sec, origin=self.origin)
         body = self._body(size, ticket)
         ticket.check()
         if self.route == "jobs":

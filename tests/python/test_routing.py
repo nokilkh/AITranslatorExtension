@@ -48,7 +48,7 @@ class Routing(unittest.TestCase):
                 self.route(s.fallback_base_models("grok"), unknown, source="fallback")
 
     def test_M18_GPT_efforts_AGY_standalone(self):
-        self.assertEqual(s._allowed_efforts_from_levels({}), ["low", "medium", "high"])
+        self.assertEqual(s._allowed_efforts_from_levels({}), [])
         for levels in ([], ["none", "xhigh"], ["none"], "low", None):
             self.assertEqual(s._allowed_efforts_from_levels({"supported_reasoning_levels": levels}), [])
         gpt = s.parse_gpt_models_payload([{"slug": "gpt-test", "supported_reasoning_levels": ["high"]}])
@@ -78,3 +78,34 @@ class Routing(unittest.TestCase):
             message, actual = _classify_cli_error("synthetic", 1, stderr, "login 429 quota")
             self.assertEqual(actual, code)
             self.assertNotIn("synthetic", message)
+
+    def test_exact_gpt_and_agy_catalog_only(self):
+        gpt = s.parse_gpt_models_payload([dict(slug="gpt-example", supported_reasoning_levels=["low"],
+                                               supports_fast=False)])
+        agy = s.parse_agy_models_output("gemini-sample-high\tModel\ngemini-sample-ultra\tSkip\n"
+                                        "gemini-sample-persistent\tSkip")
+        self.assertEqual(len(agy), 1)
+        for engine, models, attempts in [
+                ("gpt", gpt, [("gpt-unknown", "low", False), ("gpt-example", "low", True),
+                               ("gpt-example", "high", False), ("gpt-example-fast", "low", None)]),
+                ("agy", agy, [("gemini-unknown", "high", False), ("claude-unknown", "low", False),
+                              ("gemini-sample", "low", False), ("gemini-sample-high", "high", True)])]:
+            with patch.object(s, "get_engine_models", return_value={"base_models": models}):
+                for raw, effort, fast in attempts:
+                    with self.assertRaises(s.BridgeError):
+                        s.resolve_route(raw, engine, effort, fast)
+        self.assertEqual(s._select("agy", {"base_models":agy}, "gemini-sample", "high", False)[0],
+                         "gemini-sample-high")
+        self.assertRaises(s.BridgeError, s.parse_agy_models_output, "a\tTest\n"*513)
+        self.assertRaises(s.BridgeError, s.parse_grok_models_output, "grok-4 - Test\n"*513)
+
+    def test_astra_default_and_explicit_old_version(self):
+        models = s.fallback_base_models("gpt")
+        self.assertEqual(s._default("gpt", models)[0]["id"], "gpt-6.3-astra")
+        live = s.parse_gpt_models_payload([
+            dict(slug=f"gpt-{v}-astra", supported_reasoning_levels=["low","medium","ultra","persistent"],
+                 additional_speed_tiers=["fast"]) for v in ("6.2", "6.3", "6.10")])
+        with patch.object(s,"get_engine_models",return_value={"base_models":live}):
+            self.assertEqual(s.resolve_route("default","gpt")[1],"gpt-6.10-astra")
+            self.assertEqual(s.resolve_route("gpt-6.2-astra","gpt","low",True)[1],"gpt-6.2-astra")
+        self.assertEqual(live[0]["efforts"], ["low", "medium"])
