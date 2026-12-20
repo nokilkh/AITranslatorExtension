@@ -7,7 +7,7 @@
 
   [繁體中文](README.md) | **English**
 
-  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+  [![License MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue)](LICENSE)
   [![Manifest V3](https://img.shields.io/badge/Manifest-V3-FF007F.svg)](https://developer.chrome.com/docs/extensions/mv3/)
   [![Python 3 Stdlib](https://img.shields.io/badge/Bridge-Python%203%20Stdlib-3776AB.svg)](bridge/server.py)
   [![No Build Step](https://img.shields.io/badge/Build-Zero%20Dependencies-2EA043.svg)](#project-structure)
@@ -336,4 +336,6 @@ node --check popup.js
 
 ## License & Credits
 
-Licensed under the [MIT License](LICENSE). Adapted and redesigned from the open-source [chrome-translator-extension](https://github.com/rennerdo30/chrome-translator-extension) project.
+[MITNC-1.0](LICENSE) (MIT + NO CLAUDE) covers this project's original additions and modifications. This source-available license excludes Anthropic and the related parties it defines. Other users may use the work commercially under its terms. The exclusion falls outside the OSI definition of open source. Earlier MIT versions retain their original terms.
+
+This project is adapted from [chrome-translator-extension](https://github.com/rennerdo30/chrome-translator-extension). Upstream code stays under the MIT License, and Lucide and Feather icons stay under their original ISC and MIT licenses.

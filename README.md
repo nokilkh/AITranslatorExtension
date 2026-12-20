@@ -7,7 +7,7 @@
 
   **繁體中文** | [English](README.en.md)
 
-  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+  [![License MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue)](LICENSE)
   [![Manifest V3](https://img.shields.io/badge/Manifest-V3-FF007F.svg)](https://developer.chrome.com/docs/extensions/mv3/)
   [![Python 3 Stdlib](https://img.shields.io/badge/Bridge-Python%203%20Stdlib-3776AB.svg)](bridge/server.py)
   [![No Build Step](https://img.shields.io/badge/Build-Zero%20Dependencies-2EA043.svg)](#專案結構)
@@ -336,4 +336,6 @@ node --check popup.js
 
 ## 授權與致謝
 
-本專案以 [MIT License](LICENSE) 授權釋出，改版自開源專案 [chrome-translator-extension](https://github.com/rennerdo30/chrome-translator-extension)。
+[MITNC-1.0](LICENSE)（MIT + NO CLAUDE）適用於本專案的原創修改及新增內容。這是原始碼可見（source-available）的授權，排除 Anthropic 及條款列明的關聯方，其他使用者可按條款商用。由於限制特定對象，此授權不符合 OSI 的開源定義。已按 MIT 發佈的版本沿用原有條款。
+
+本專案改編自 [chrome-translator-extension](https://github.com/rennerdo30/chrome-translator-extension)，原有程式碼維持 MIT 授權，Lucide 與 Feather 圖示維持原本的 ISC 與 MIT 授權。
